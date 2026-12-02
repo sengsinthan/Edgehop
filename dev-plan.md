@@ -88,6 +88,10 @@ When control is on a client:
 4. The server sends the **absolute** virtual-cursor position. The client injects it with `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` (normalized 0–65535).
 5. Because the server knows exactly where the virtual cursor is, it detects the **return edge itself**. The client never decides when to switch.
 
+Edge switching (both directions) works on the *requested* position: the low-level hook's `pt` is not clamped to the screen (verified: pushing right at x=1919 reports `pt.X=1973` while the cursor stays at 1919), and on the client side the requested position is `virtual cursor + delta` before clamping. A position past a switch edge is a **push**; a position on the edge pixel is just "on the edge" (e.g. using a scrollbar) and never switches. The push must last the dwell time without a gap over 100 ms.
+
+After a switch moves the real cursor (park on Enter, restore on Leave), the next move event may have been computed from the old position while it waited for the hook thread. It is dropped if its timestamp is not newer than the switch.
+
 Benefits: no drift, acceleration is applied once (on the server), the client feels identical to local use, and switching logic lives in one place.
 
 ### 2.5 Keyboard Model
@@ -229,7 +233,7 @@ DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceSh
 
 | # | Risk | Likelihood | Mitigation |
 |---|---|---|---|
-| R1 | **Edge detection:** when the cursor is pinned at the screen edge, `pt` may be clamped, so the push direction is unclear. | High | Treat "cursor on the edge pixel and still receiving move events for ≥ dwell ms" as a push. Prototype early in Phase 4. Unit-test the geometry. |
+| R1 | **Edge detection:** when the cursor is pinned at the screen edge, `pt` may be clamped, so the push direction is unclear. | ~~High~~ Resolved | Prototyped in Phase 4: `pt` is **not** clamped (it lies past the edge while pushing), so a push is "`pt` beyond a switch edge". Confirm with real hardware in the Phase 4 two-PC test. |
 | R2 | **Multi-monitor edges:** an edge between two local monitors must not switch. Non-rectangular layouts. | Medium | An edge counts only when no local monitor contains the neighbouring pixel. Table-driven tests with real layouts. |
 | R3 | **Stuck keys/buttons** across switch, disconnect, lock, or crash. | High | Key routing table, `ReleaseAll` on Leave/disconnect/lock, client releases on its own when the heartbeat times out, no switching while a button is held. |
 | R4 | **Hook removed** due to a slow callback or GC'd delegate. | Medium | Delegate held in a static field. No I/O in the callback. Watchdog/reinstall. Log hook (re)installs. |
@@ -344,13 +348,14 @@ Two-PC test checklist:
 ### Phase 4: Seamless Screen Switching (MVP complete)
 
 Tasks:
-- [ ] Layout model: a list of links `(fromDevice, edge, toDevice)`. MVP UI: a dropdown "Client is to the Left / Right / Top / Bottom" of the server.
-- [ ] `ScreenManager` edge detection on the server's monitors (an edge counts only if no local monitor is beyond it).
-- [ ] Dwell (default 150 ms, configurable), corner dead zones (default 10 px, configurable), no switching with a button held.
-- [ ] Proportional mapping along the shared edge, both directions (server → client on Enter, client → server on return).
-- [ ] Return detection on the virtual cursor at the client's opposite edge (same dwell and corner rules).
-- [ ] Remove the dev-switch hotkey (or keep it behind a debug setting).
-- [ ] Unit tests: edge detection (single monitor, dual monitor side by side, stacked, offset/non-rectangular), dwell timing, corner rules, mapping between 1920×1080 ↔ 2560×1440 ↔ 4K, and 150% DPI.
+- [x] Layout model: with one client, a single `ClientEdge` setting (Left / Right / Top / Bottom of the server) in `config.json`. MVP UI: "The other computer is to the right / to the left / above / below". The link list arrives with multiple clients in Phase 5.
+- [x] `ScreenManager.GetEdgeContact`: a monitor side is a switch edge only where no other monitor of the same computer lies beyond it (handles side-by-side, stacked and offset layouts).
+- [x] `EdgeDwell`: push for `SwitchDelayMs` (default 150) with no gap over 100 ms; `CornerSize` (default 10 px) dead zones at each end of a monitor side; no switching with a button held (local buttons tracked by the hook, remote ones as before). Both settings live in `config.json` (no UI yet).
+- [x] `ScreenManager.MapAcrossEdge`: proportional mapping between the two computers' bounding boxes, both directions, clamped onto a monitor. The return lands one pixel inside the server's edge.
+- [x] Return detection on the virtual cursor at the client's opposite edge (same dwell and corner rules).
+- [x] Hotkeys kept as a normal feature (they're handy and cost nothing): Ctrl+Alt+Shift+→ / ← still switch, entering at the centre of the client's primary monitor.
+- [x] Stale-move guard after each switch (see §2.4).
+- [x] Unit tests: edge detection (single, side by side, stacked, offset), corners, dwell timing (flick, along the edge, gaps, wraparound), mapping 1920×1080 ↔ 2560×1440 ↔ 4K and a 150% DPI screen, settings repair.
 
 Two-PC test checklist (the spec §10 MVP):
 1. Client set to the Right. Push the cursor against PC-A's right edge → after a brief dwell it appears on PC-B's left edge at the proportional height.
@@ -362,6 +367,7 @@ Two-PC test checklist (the spec §10 MVP):
 7. Repeat with the client on Left, Top, and Bottom.
 8. Disconnect either PC at any point → no stuck keys or buttons, and PC-A ends in local mode.
 9. Emergency hotkey always returns control to PC-A.
+10. On PC-A, move along the edge (e.g. drag a scrollbar at the right edge of a maximized window, without pressing) → no switch.
 
 ### Phase 5: Device Management
 
