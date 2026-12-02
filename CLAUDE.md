@@ -4,19 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-DeviceShare: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell, no third-party runtime dependencies (WinForms is referenced only for the tray `NotifyIcon`).
+Edgehop: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell. The only third-party runtime dependency is MaterialDesignThemes (MaterialDesignInXamlToolkit) for the UI look; add no others. WinForms is referenced only for the tray `NotifyIcon`.
 
 - `app-spec.md` holds the requirements, and `dev-plan.md` holds the design (architecture, wire protocol, Windows limitations, risks, phased tasks with two-PC test checklists). Read the relevant `dev-plan.md` section before implementing a phase. Keep both documents in sync if a design decision changes.
-- Current state: all planned phases (0–6) are implemented. `dev-plan.md` §9 lists what is not planned.
+- Current state: all planned phases (0–6) are implemented, plus an installer. `dev-plan.md` §9 lists what is not planned.
+- Former name: DeviceShare (renamed to Edgehop). A few identifiers deliberately keep it: the certificate's DPAPI entropy (changing it loses every pairing), the discovery magic `DSHR` (wire format), and `AppPaths.FormerName`, used to move old settings and the old Run value on first start (`dev-plan.md` §5).
 
 ## Commands
 
 ```powershell
-dotnet build DeviceShare.slnx
-dotnet run --project DeviceShare
-dotnet test DeviceShare.slnx                                          # once DeviceShare.Tests exists (Phase 0)
-dotnet test DeviceShare.slnx --filter "FullyQualifiedName~ScreenManagerTests"   # single class
-dotnet test DeviceShare.slnx --filter "FullyQualifiedName~ScreenManagerTests.MethodName"
+dotnet build Edgehop.slnx
+dotnet run --project Edgehop
+dotnet test Edgehop.slnx
+dotnet test Edgehop.slnx --filter "FullyQualifiedName~ScreenManagerTests"   # single class
+dotnet test Edgehop.slnx --filter "FullyQualifiedName~ScreenManagerTests.MethodName"
+.\installer\build.ps1                                                 # dist\Edgehop-Setup-<version>.exe (needs Inno Setup 6)
 ```
 
 The solution is `.slnx` (XML). Docs are listed under the `Solution Items` folder there, so add new top-level docs to it.
@@ -24,7 +26,7 @@ The solution is `.slnx` (XML). Docs are listed under the `Solution Items` folder
 ## Workflow rules (from the spec)
 
 - Work one phase at a time. After each phase: build, fix errors, run tests, write the two-PC test instructions, summarise what was implemented and its limitations, then **stop and wait for confirmation** before the next phase.
-- Keep it an MVP: plain classes, no interfaces/DI/Clean Architecture layers, no extra projects beyond `DeviceShare` and `DeviceShare.Tests`.
+- Keep it an MVP: plain classes, no interfaces/DI/Clean Architecture layers, no extra projects beyond `Edgehop` and `Edgehop.Tests`.
 - Unit tests cover pure logic only (protocol encode/decode, edge detection, coordinate mapping, pairing code). No mocking framework.
 
 ## Architecture essentials
@@ -43,4 +45,6 @@ These are the non-obvious invariants that span several components. Full detail i
 ## Conventions
 
 - Branch off `master` for work. Use conventional-style commit messages (`docs:`, `feat:`, `chore:` …).
+- UI: Material Design 2 from MaterialDesignThemes. The theme (Material UI's default palette, primary `#1976D2`) and the shared text styles live in `App.xaml`. Use the toolkit's controls and styles (`materialDesign:Card`, `MaterialDesignOutlinedButton`, `MaterialDesignFlatButton`, `MaterialDesign.Brush.*`) instead of hand-made ones. Every window sets `Style="{StaticResource MaterialDesignWindow}"`. Status colours set in code (MainWindow, LayoutWindow, TrayIcon) are hex constants from the same palette. The app icon `Edgehop/Assets/Edgehop.ico` is the tray picture in primary blue: if `TrayIcon.CreateIcon`'s drawing changes, change `Assets/make-icon.ps1` to match and run it.
+- Release version: `<Version>` in `Edgehop/Edgehop.csproj`. The installer takes it from there, and its `AppId` GUID must never change.
 - Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 3. Bump the version in `Hello` on any wire-format change.

@@ -1,4 +1,4 @@
-# DeviceShare: Development Plan
+# Edgehop: Development Plan
 
 Companion to [app-spec.md](app-spec.md). This document covers the pre-implementation deliverables required by spec §8 (analysis, architecture, protocol, Windows API limitations, project structure, risks, roadmap) and breaks each phase into tasks with exit criteria.
 
@@ -191,11 +191,14 @@ The server only answers with Hello once it has accepted the client, so the clien
 ## 5. Project Structure
 
 ```
-DeviceShare.slnx
-DeviceShare/                         WPF app, net11.0-windows
+Edgehop.slnx
+Edgehop/                             WPF app, net11.0-windows
   App.xaml(.cs)                      startup, single-instance, global exception log
   MainWindow.xaml(.cs)               dashboard
   app.manifest                       PerMonitorV2, asInvoker
+  Assets/
+    Edgehop.ico                      app icon (exe, windows, shortcuts, setup): the tray picture in primary blue
+    make-icon.ps1                    redraws Edgehop.ico from the same shapes as TrayIcon.CreateIcon
   Input/
     NativeMethods.cs                 P/Invoke (LibraryImport): hooks, SendInput, monitors, cursor
     InputCapture.cs
@@ -216,21 +219,28 @@ DeviceShare/                         WPF app, net11.0-windows
     ConfigurationManager.cs
     AppConfig.cs                     JSON model
     Autostart.cs                     HKCU Run key
+    AppPaths.cs                      data and log folders, move from the former name
   Logging/
     Log.cs
   UI/                                LayoutWindow (screen arrangement editor), TrayIcon, ClipboardSync
-DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceShare
+Edgehop.Tests/                       xUnit, net11.0-windows, references Edgehop
   ProtocolTests.cs
   ScreenManagerTests.cs
   CertificateStoreTests.cs
+installer/
+  build.ps1                          publish + Inno Setup → dist\Edgehop-Setup-<version>.exe
+  Edgehop.iss                        Inno Setup script
 ```
 
 **Data locations**
-- Config: `%AppData%\DeviceShare\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size).
-- Certificate: `%AppData%\DeviceShare\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
-- Logs: `%LocalAppData%\DeviceShare\logs\yyyyMMdd.log`, 7 days kept.
+- Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size).
+- Certificate: `%AppData%\Edgehop\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
+- Logs: `%LocalAppData%\Edgehop\logs\yyyyMMdd.log`, 7 days kept.
+- Former name: the app was called DeviceShare. On first start Edgehop moves `%AppData%\DeviceShare` and `%LocalAppData%\DeviceShare` to the new names (pairings survive) and replaces a `DeviceShare` Run value with its own. If the settings can't be moved (a file is open), that run uses the old folder and the next start tries again. It refuses to start while DeviceShare still runs (its single-instance mutex exists). The certificate password's DPAPI entropy stays `DeviceShare.device.pfx`, and the discovery magic stays `DSHR` (wire format); both are invisible to users.
 
-**Dependencies:** none beyond the BCL for the app. xUnit for tests.
+**Installer:** `installer\build.ps1` publishes a self-contained single-file win-x64 release (no .NET needed on the target; the WPF native DLLs sit next to the exe instead of unpacking to `%TEMP%`) and compiles `installer\Edgehop.iss` with Inno Setup 6 into `dist\Edgehop-Setup-<version>.exe`. The version comes from `<Version>` in `Edgehop.csproj` (or `-Version`). It is a per-user install without admin rights, to `%LocalAppData%\Programs\Edgehop`, with a Start menu shortcut and an uninstaller in Settings > Apps. Setup and uninstall refuse to run while the app (or DeviceShare) runs, through `AppMutex`. Uninstall removes the `Edgehop` Run value and keeps `%AppData%\Edgehop`, so a reinstall keeps the pairings. Not handled: firewall rules (a per-user install can't add them, so Windows still prompts on the server's first run), code signing (unsigned setup files get a SmartScreen warning), automatic updates. About 53 MB to download and 180 MB installed, because the .NET runtime is included.
+
+**Dependencies:** the BCL plus one UI package, MaterialDesignThemes (MaterialDesignInXamlToolkit, MIT, which brings MaterialDesignColors and Microsoft.Xaml.Behaviors.Wpf). It gives the windows a Material Design 2 look: the theme is set in `App.xaml` (light, Material UI's default palette), with cards, Material buttons, text fields and icons, and Roboto embedded in the package. Nothing outside the UI uses it. xUnit for tests.
 
 ---
 
@@ -276,7 +286,7 @@ Tasks:
 - [x] `Log` static helper. Global exception handlers (`DispatcherUnhandledException`, `AppDomain`, `TaskScheduler`) log to file.
 - [x] `ConfigurationManager` + `AppConfig`: generate deviceId on first run, default displayName = hostname, default port 24850.
 - [x] `CertificateStore`: create an ECDSA P-256 self-signed certificate (10-year validity), persist as PFX with a DPAPI-protected password, load it on start, expose the SHA-256 fingerprint.
-- [x] `DeviceShare.Tests` project added to the solution.
+- [x] `Edgehop.Tests` project added to the solution.
 
 Exit: `dotnet build` and `dotnet test` succeed. First run creates config, certificate, and log. Second run reuses them.
 
@@ -301,7 +311,7 @@ Two-PC test checklist:
 3. PC-A: "Pair new device". PC-B: Connect. Both show the **same** 6-digit code → confirm on both → Connected.
 4. Restart both apps → they reconnect automatically **without** pairing.
 5. Unplug PC-A's network cable for 10 s → PC-B shows Reconnecting → plug back in → Connected within about 10 s.
-6. Close the app on PC-A, delete `%AppData%\DeviceShare\config.json`, start it again (it defaults to Server) → PC-B is rejected and asked to pair again.
+6. Close the app on PC-A, delete `%AppData%\Edgehop\config.json`, start it again (it defaults to Server) → PC-B is rejected and asked to pair again.
 7. Check the log files on both PCs for the handshake and pairing entries.
 
 ### Phase 2: Mouse Sharing
@@ -394,7 +404,7 @@ Tasks:
 - [x] Clipboard text sync (opt-in, off by default, `ShareClipboard` per computer: text only flows between two computers that both have it on). `Clipboard` message 0x40 (protocol v3), sent on every clipboard change through `AddClipboardFormatListener` on a message-only window. Loop prevention: the last text synced in either direction is remembered, so writing received text is never sent back. Over 1 MB: not sent, the user is told once. Star topology: the server passes a client's text on to its other clients (only if the server has sharing on too). A reader checks the length against the type before reading the body, and a frame larger than 64 KB is only accepted once the connection is Ready (both pinned).
 - [x] Global pause hotkey Ctrl+Alt+Shift+S, detected in the hook like the others. Pausing returns control here; while paused, edges and Ctrl+Alt+Shift+→ don't switch (← and Esc still return). Session-only. Shown in the window (button + text) and the tray (amber icon, menu item).
 - [x] Latency indicator from Ping round-trip time (good < 5 ms, fair < 20 ms, poor ≥ 20 ms): text and dot colour in the status line and per connected computer.
-- [x] Autostart: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `DeviceShare` = `"<exe>" --tray`, toggled in Settings. The registry is the source of truth (Task Manager changes show up). A value pointing at a moved copy of the exe is repointed at startup.
+- [x] Autostart: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Edgehop` = `"<exe>" --tray`, toggled in Settings. The registry is the source of truth (Task Manager changes show up). A value pointing at a moved copy of the exe is repointed at startup.
 - [x] System tray: WinForms `NotifyIcon` (the Windows Desktop runtime, no extra dependency; `WFO0003` is suppressed because WPF needs DPI awareness in the manifest). Icons are drawn at startup (grey idle, green connected, blue remote, amber paused). Close hides to the tray (a balloon says so the first time); Exit from the tray menu quits and releases everything. `--tray` starts hidden. Starting the exe again shows the running copy's window (named event) instead of an error.
 - [x] Reconnect hardening: `NetworkChange.NetworkAddressChanged`/`NetworkAvailabilityChanged` and wake from sleep call `ConnectionManager.RetryNow`, which ends the client's backoff wait and resets it. Before sleep the server returns control (`LeaveReason.Suspended`) and the client releases injected input. The server's address list refreshes on network changes; discovery already recomputes broadcast addresses on every announcement.
 - [x] Unit tests: clipboard framing and limits, clipboard filter (echo, repeats, non-text, failed writes, size), latency thresholds, autostart command, tray state; loopback tests for clipboard both ways, 1 MB with input behind it, relay skipping the sender, and `RetryNow`.
@@ -409,4 +419,5 @@ Checklist: clipboard copy both directions (only when enabled on both), the pause
 - File drag-and-drop between computers.
 - Commitment-based pairing code (R8).
 - IPv6.
-- Installer and code signing (needed for the `uiAccess` option, which allows control over elevated windows without running as admin).
+- Code signing, and an all-users install to Program Files (both needed for the `uiAccess` option, which allows control over elevated windows without running as admin).
+- Automatic updates.

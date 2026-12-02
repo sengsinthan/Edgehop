@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Release version: installer\build.ps1 uses it for the installer too. -->
+    <Version>1.0.0</Version>
+    <Product>Edgehop</Product>
+    <!-- Exe, window, taskbar and shortcut icon; drawn by Assets\make-icon.ps1 from the tray icon's picture. -->
+    <ApplicationIcon>Assets\Edgehop.ico</ApplicationIcon>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <!-- Only for the tray icon (NotifyIcon); part of the Windows Desktop runtime. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WFO0003 asks WinForms apps to set DPI awareness in code; this is a WPF app, which needs it in app.manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- LibraryImport P/Invoke and unmanaged hook callbacks. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WPF's implicit usings omit System.IO (clashes with System.Windows.Shapes.Path). -->
+    <Using Include="System.IO" />
+    <!-- WinForms is only used through an alias in UI/TrayIcon.cs; its implicit usings clash with WPF names. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <InternalsVisibleTo Include="Edgehop.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MaterialDesignThemes" Version="5.4.0" />
+  </ItemGroup>
+
+</Project>

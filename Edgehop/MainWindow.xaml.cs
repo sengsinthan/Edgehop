@@ -1,0 +1,428 @@
+﻿using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Edgehop.Config;
+using Edgehop.Input;
+using Edgehop.Network;
+using Edgehop.Screens;
+using Edgehop.Security;
+
+namespace Edgehop;
+
+public partial class MainWindow : Window
+{
+    // Material UI palette (success, warning, primary, error, grey), as in App.xaml.
+    private static readonly Brush Green = Frozen("#2E7D32");
+    private static readonly Brush Amber = Frozen("#ED6C02");
+    private static readonly Brush Blue = Frozen("#1976D2");
+    private static readonly Brush Red = Frozen("#D32F2F");
+    private static readonly Brush Grey = Frozen("#9E9E9E");
+
+    private readonly ConfigurationManager _configuration;
+    private readonly ConnectionManager _connections;
+    private readonly InputCapture _capture;
+    private readonly DeviceDiscovery _discovery;
+    private readonly DispatcherTimer _clock;
+    private bool _initializing;
+    private ConnectionStatus _status;
+    private DateTime _noticeUntilUtc;
+
+    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
+        DeviceDiscovery discovery)
+    {
+        _initializing = true;
+        InitializeComponent();
+
+        _configuration = configuration;
+        _connections = connections;
+        _capture = capture;
+        _discovery = discovery;
+        var config = configuration.Config;
+
+        NameText.Text = config.DisplayName;
+        DeviceIdText.Text = config.DeviceId.ToString();
+        FingerprintText.Text = certificate.ShortFingerprint;
+        FingerprintText.ToolTip = certificate.Fingerprint;
+        ServerRoleRadio.IsChecked = config.Role == DeviceRole.Server;
+        ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
+        ServerAddressBox.Text = config.LastServerAddress ?? "";
+        EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
+
+        ShareClipboardCheck.IsChecked = config.ShareClipboard;
+        AutostartCheck.IsChecked = Autostart.IsEnabled();
+        RefreshAddresses();
+
+        _status = connections.Status;
+        connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
+        capture.ModeChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
+        capture.PausedChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
+        capture.Notice += message => Dispatcher.InvokeAsync(() => ShowNotice(message));
+        discovery.ServersChanged += () => Dispatcher.InvokeAsync(() => Render(_status));
+
+        // Refreshes countdowns (reconnect, pairing window).
+        _clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Render(_status), Dispatcher);
+        Closed += (_, _) => _clock.Stop();
+
+        Render(_status);
+        _initializing = false;
+    }
+
+    /// <summary>When false (the default), closing the window only hides it to the tray.</summary>
+    public bool AllowClose { get; set; }
+
+    /// <summary>Raised the first time the window is hidden to the tray instead of closing.</summary>
+    public event Action? HiddenToTray;
+
+    /// <summary>Lists this computer's LAN addresses (again after a network change). UI thread.</summary>
+    public void RefreshAddresses()
+    {
+        // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
+        var port = _configuration.Config.Port;
+        var portSuffix = port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{port}");
+        var addresses = ConnectionManager.GetLocalIPv4Addresses();
+        AddressList.ItemsSource = addresses.Select(a => new AddressRow(a.Address + portSuffix, a.InterfaceName)).ToList();
+        ListeningText.Text = addresses.Count > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"Port {port}. Enter one of these addresses on the other computer:")
+            : string.Create(CultureInfo.InvariantCulture, $"Port {port}. No network address found. Check the network connection.");
+    }
+
+    /// <summary>Shows a short message for 5 seconds. UI thread.</summary>
+    public void ShowNotice(string message)
+    {
+        NoticeText.Text = message;
+        _noticeUntilUtc = DateTime.UtcNow.AddSeconds(5);
+        Render(_status);
+    }
+
+    /// <summary>Brings the window back from the tray (or from behind other windows).</summary>
+    public void ShowFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!AllowClose)
+        {
+            e.Cancel = true; // keep running in the tray; Exit is in the tray menu
+            Hide();
+            if (!_hiddenOnce)
+            {
+                _hiddenOnce = true;
+                HiddenToTray?.Invoke();
+            }
+        }
+
+        base.OnClosing(e);
+    }
+
+    private bool _hiddenOnce;
+
+    private void Render(ConnectionStatus status)
+    {
+        _status = status;
+        var now = DateTime.UtcNow;
+        var isServer = _configuration.Config.Role == DeviceRole.Server;
+
+        ServerPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
+        ClientPanel.Visibility = isServer ? Visibility.Collapsed : Visibility.Visible;
+
+        var (text, color) = status.State switch
+        {
+            ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", QualityBrush(status.LatencyMs)),
+            ConnectionState.Pairing => ($"Pairing with {status.PeerName}", Blue),
+            ConnectionState.Listening => ("Waiting for clients to connect", Amber),
+            ConnectionState.Connecting => ("Connecting…", Amber),
+            ConnectionState.Reconnecting => ($"Reconnecting in {SecondsUntil(status.RetryAtUtc, now)} s", Amber),
+            _ => ("Not connected", status.Message is null ? Grey : Red),
+        };
+        StatusText.Text = text;
+        StatusDot.Fill = color;
+        StatusDetailText.Text = status.Message ?? "";
+        StatusDetailText.Visibility = string.IsNullOrEmpty(status.Message) ? Visibility.Collapsed : Visibility.Visible;
+
+        // Server: pairing window countdown.
+        if (status.PairingWindowUntilUtc is { } until && until > now)
+        {
+            PairButton.IsEnabled = false;
+            PairingWindowText.Text = $"Connect from the other computer now ({until - now:m\\:ss} left)";
+        }
+        else
+        {
+            PairButton.IsEnabled = true;
+            PairingWindowText.Text = "";
+        }
+
+        // Server: where the mouse is, and short-lived notices.
+        RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
+        RemoteModeText.Text = $"The mouse and keyboard are on {_capture.RemoteName ?? "another computer"}.";
+        PausedText.Visibility = _capture.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        PauseButton.Content = _capture.IsPaused ? "Resume switching" : "Pause switching";
+        NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
+
+        // Client.
+        DisconnectButton.IsEnabled = status.State != ConnectionState.Disconnected;
+
+        // Pairing panel.
+        var pairing = status is { State: ConnectionState.Pairing, PairingCode: not null };
+        PairingPanel.Visibility = pairing ? Visibility.Visible : Visibility.Collapsed;
+        if (pairing)
+        {
+            PairingTitle.Text = $"Pair with {status.PeerName}";
+            PairingCodeText.Text = PairingCode.Format(status.PairingCode!);
+            ConfirmPairingButton.IsEnabled = !status.PairingConfirmedLocally;
+            PairingWaitingText.Visibility = status.PairingConfirmedLocally ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        RenderDevices(status, isServer);
+    }
+
+    /// <summary>
+    /// Server: each paired client (connected / disconnected by you / offline) with Disconnect or
+    /// Reconnect and Unpair. Client: servers heard on the network plus paired ones, with Connect and Unpair.
+    /// </summary>
+    private void RenderDevices(ConnectionStatus status, bool isServer)
+    {
+        var config = _configuration.Config;
+        // Tolerates the same device twice (a paired device claiming another's ID): a throw here would end the app.
+        var connected = status.ConnectedPeers.DistinctBy(p => p.DeviceId).ToDictionary(p => p.DeviceId);
+        List<DeviceRow> rows;
+
+        if (isServer)
+        {
+            DevicesHeading.Text = "Paired computers";
+            DevicesEmptyText.Text = "No paired computers yet. Click \"Pair new device\", then connect from the other computer.";
+            rows = config.PairedDevices
+                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(d =>
+                {
+                    if (connected.TryGetValue(d.DeviceId, out var peer))
+                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null);
+                    if (_connections.IsBlocked(d.DeviceId))
+                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null);
+                    return new DeviceRow(d.DeviceId, d.Name, d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}",
+                        Grey, "", false, true, null);
+                })
+                .ToList();
+            LayoutSummaryText.Text = UI.LayoutWindow.Describe(config.Layout, config.DeviceId, NameOf);
+        }
+        else
+        {
+            DevicesHeading.Text = "Servers";
+            DevicesEmptyText.Text = "Looking for servers on this network… Make sure Edgehop runs as server on the other computer.";
+            var discovered = _discovery.Servers.ToDictionary(s => s.DeviceId);
+            var ids = discovered.Keys.Union(config.PairedDevices.Select(d => d.DeviceId)).ToList();
+            rows = ids
+                .Select(id =>
+                {
+                    var paired = config.PairedDevices.Find(d => d.DeviceId == id);
+                    discovered.TryGetValue(id, out var heard);
+                    var name = heard?.Name ?? paired?.Name ?? "Unknown";
+                    var address = heard is not null
+                        ? heard.Port == AppConfig.DefaultPort ? heard.Address : string.Create(CultureInfo.InvariantCulture, $"{heard.Address}:{heard.Port}")
+                        : paired?.LastAddress;
+                    var pairedText = paired is null ? "not paired yet" : "paired";
+
+                    if (connected.ContainsKey(id))
+                        return new DeviceRow(id, name, $"Connected · {address}{FormatLatency(connected[id].LatencyMs)}", QualityBrush(connected[id].LatencyMs), "Connected", false, true, address);
+                    if (heard is not null)
+                        return new DeviceRow(id, name, $"On this network · {address} · {pairedText}", Blue, "Connect", true, paired is not null, address);
+                    return new DeviceRow(id, name, address is null ? "Not found on this network" : $"Not found on this network · last at {address}",
+                        Grey, "Connect", address is not null, true, address);
+                })
+                .OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+        }
+
+        DevicesEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // Rebuild only on change: recreating the buttons every second would swallow clicks.
+        if (DeviceList.ItemsSource is not IEnumerable<DeviceRow> old || !old.SequenceEqual(rows))
+            DeviceList.ItemsSource = rows;
+    }
+
+    private string NameOf(Guid id) =>
+        id == _configuration.Config.DeviceId ? "this computer" : _configuration.Config.PairedDevices.Find(d => d.DeviceId == id)?.Name ?? "Unknown";
+
+    private void ArrangeScreens_Click(object sender, RoutedEventArgs e)
+    {
+        var editor = new UI.LayoutWindow(_configuration, _connections) { Owner = this };
+        if (editor.ShowDialog() == true)
+        {
+            _capture.Refresh();
+            Render(_status);
+        }
+    }
+
+    private async void DeviceAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row })
+            return;
+
+        if (_configuration.Config.Role == DeviceRole.Server)
+        {
+            if (_connections.IsBlocked(row.DeviceId))
+                _connections.ReconnectClient(row.DeviceId);
+            else
+                _connections.DisconnectClient(row.DeviceId);
+        }
+        else if (row.Address is not null)
+        {
+            ServerAddressBox.Text = row.Address;
+            await _connections.ConnectAsync(row.Address);
+        }
+
+        Render(_connections.Status);
+    }
+
+    private async void Unpair_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row })
+            return;
+
+        var answer = MessageBox.Show(this,
+            $"Unpair {row.Name}? It can't connect again until you pair it again (with a new code on both computers).",
+            "Unpair", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+            return;
+
+        await _connections.UnpairAsync(row.DeviceId);
+        _capture.Refresh();
+        Render(_connections.Status);
+    }
+
+    private async void Role_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var role = ServerRoleRadio.IsChecked == true ? DeviceRole.Server : DeviceRole.Client;
+        if (role == _configuration.Config.Role)
+            return;
+
+        ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = false;
+        try
+        {
+            _capture.Stop();
+            await _discovery.StopAsync();
+            await _connections.StopAsync();
+            _configuration.Update(c => c.Role = role);
+            if (role == DeviceRole.Server)
+                _capture.Start(); // clients never install hooks
+            _connections.Start();
+            _discovery.Start();
+        }
+        finally
+        {
+            ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = true;
+            Render(_connections.Status);
+        }
+    }
+
+    private void PairButton_Click(object sender, RoutedEventArgs e) => _connections.OpenPairingWindow();
+
+    private async void CopyAddress_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: AddressRow row } button)
+            return;
+
+        try
+        {
+            Clipboard.SetText(row.Text);
+            button.Content = "Copied";
+        }
+        catch (ExternalException)
+        {
+            button.Content = "Failed"; // clipboard held open by another app
+        }
+
+        button.IsEnabled = false;
+        await Task.Delay(1500);
+        button.Content = "Copy";
+        button.IsEnabled = true;
+    }
+
+    private async void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        ConnectButton.IsEnabled = false;
+        try
+        {
+            await _connections.ConnectAsync(ServerAddressBox.Text);
+        }
+        finally
+        {
+            ConnectButton.IsEnabled = true;
+        }
+    }
+
+    private async void Disconnect_Click(object sender, RoutedEventArgs e) => await _connections.StopAsync();
+
+    private void ConfirmPairing_Click(object sender, RoutedEventArgs e) => _connections.ConfirmPairing();
+
+    private void CancelPairing_Click(object sender, RoutedEventArgs e) => _connections.CancelPairing();
+
+    private void PauseButton_Click(object sender, RoutedEventArgs e) => _capture.SetPaused(!_capture.IsPaused);
+
+    private void ShareClipboard_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var share = ShareClipboardCheck.IsChecked == true;
+        _configuration.Update(c => c.ShareClipboard = share);
+        Logging.Log.Info($"Clipboard sharing {(share ? "on" : "off")}.");
+    }
+
+    private void Autostart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        if (Autostart.SetEnabled(AutostartCheck.IsChecked == true) is { } error)
+            ShowNotice(error);
+
+        _initializing = true; // show what the registry really says, without re-entering
+        AutostartCheck.IsChecked = Autostart.IsEnabled();
+        _initializing = false;
+    }
+
+    /// <summary>" · 1.2 ms, good", or "" until the first round trip.</summary>
+    private static string FormatLatency(double? ms) =>
+        Latency.Describe(ms) is { Length: > 0 } text ? " · " + text : "";
+
+    private static Brush QualityBrush(double? ms) => Latency.Classify(ms) switch
+    {
+        LatencyQuality.Fair => Amber,
+        LatencyQuality.Poor => Red,
+        _ => Green,
+    };
+
+    private static int SecondsUntil(DateTime? utc, DateTime now) =>
+        utc is { } t ? Math.Max(0, (int)Math.Ceiling((t - now).TotalSeconds)) : 0;
+
+    private static SolidColorBrush Frozen(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
+    }
+}
+
+/// <summary>A row in the server's address list. Public so WPF data binding can read it.</summary>
+public sealed record AddressRow(string Text, string InterfaceName);
+
+/// <summary>A row in the device list. Public so WPF data binding can read it.</summary>
+public sealed record DeviceRow(
+    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address)
+{
+    public Visibility ActionVisibility => ActionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility UnpairVisibility => CanUnpair ? Visibility.Visible : Visibility.Collapsed;
+}

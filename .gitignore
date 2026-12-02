@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Installer output (installer/build.ps1). Its publish/ folder is ignored above (Click-Once).
+dist/
