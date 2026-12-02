@@ -1,5 +1,7 @@
 ﻿using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeviceShare.Config;
@@ -39,9 +41,13 @@ public partial class MainWindow : Window
         ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
         ServerAddressBox.Text = config.LastServerAddress ?? "";
 
+        // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
+        var portSuffix = config.Port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{config.Port}");
         var addresses = ConnectionManager.GetLocalIPv4Addresses();
-        ListeningText.Text = string.Create(CultureInfo.InvariantCulture,
-            $"Port {config.Port}. This computer's addresses: {(addresses.Count > 0 ? string.Join(", ", addresses) : "none found")}");
+        AddressList.ItemsSource = addresses.Select(a => new AddressRow(a.Address + portSuffix, a.InterfaceName)).ToList();
+        ListeningText.Text = addresses.Count > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"Port {config.Port}. Enter one of these addresses on the other computer:")
+            : string.Create(CultureInfo.InvariantCulture, $"Port {config.Port}. No network address found. Check the network connection.");
 
         _status = connections.Status;
         connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
@@ -129,6 +135,27 @@ public partial class MainWindow : Window
 
     private void PairButton_Click(object sender, RoutedEventArgs e) => _connections.OpenPairingWindow();
 
+    private async void CopyAddress_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: AddressRow row } button)
+            return;
+
+        try
+        {
+            Clipboard.SetText(row.Text);
+            button.Content = "Copied";
+        }
+        catch (ExternalException)
+        {
+            button.Content = "Failed"; // clipboard held open by another app
+        }
+
+        button.IsEnabled = false;
+        await Task.Delay(1500);
+        button.Content = "Copy";
+        button.IsEnabled = true;
+    }
+
     private async void Connect_Click(object sender, RoutedEventArgs e)
     {
         ConnectButton.IsEnabled = false;
@@ -161,3 +188,6 @@ public partial class MainWindow : Window
         return brush;
     }
 }
+
+/// <summary>A row in the server's address list. Public so WPF data binding can read it.</summary>
+public sealed record AddressRow(string Text, string InterfaceName);

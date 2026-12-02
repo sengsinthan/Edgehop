@@ -12,6 +12,9 @@ public enum ConnectionState
     Connected,
 }
 
+/// <summary>One of this computer's LAN addresses and the network adapter it belongs to.</summary>
+public sealed record LocalAddress(string Address, string InterfaceName, bool HasGateway);
+
 /// <summary>Immutable snapshot of the connection for the UI.</summary>
 public sealed record ConnectionStatus(
     DeviceRole Role,

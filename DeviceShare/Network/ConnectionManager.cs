@@ -170,15 +170,25 @@ public sealed class ConnectionManager : IAsyncDisposable
         return true;
     }
 
-    /// <summary>This computer's IPv4 LAN addresses, for display.</summary>
-    public static IReadOnlyList<string> GetLocalIPv4Addresses() =>
+    /// <summary>
+    /// This computer's IPv4 LAN addresses, for display. Adapters with a default gateway come first:
+    /// those are usually the real network, while virtual adapters (Hyper-V, WSL, VirtualBox) have none.
+    /// </summary>
+    public static IReadOnlyList<LocalAddress> GetLocalIPv4Addresses() =>
         NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Select(a => a.Address)
-            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && IsLanAddress(a))
-            .Select(a => a.ToString())
-            .Distinct()
+            .SelectMany(n =>
+            {
+                var properties = n.GetIPProperties();
+                var hasGateway = properties.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
+
+                return properties.UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && IsLanAddress(a.Address))
+                    .Select(a => new LocalAddress(a.Address.ToString(), n.Name, hasGateway));
+            })
+            .DistinctBy(a => a.Address)
+            .OrderByDescending(a => a.HasGateway)
             .ToList();
 
     internal bool IsPinned(string fingerprint) => _configuration.FindPairedDevice(fingerprint) is not null;
