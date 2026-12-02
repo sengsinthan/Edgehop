@@ -75,6 +75,9 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// <summary>Clipboard text from a connected peer (raised on its read thread). Carries the sender's device ID.</summary>
     public event Action<Guid, string>? ClipboardReceived;
 
+    /// <summary>Server: a connected client reported its monitors (again, after a display change). Carries its device ID.</summary>
+    public event Action<Guid>? ScreensReceived;
+
     public ConnectionStatus Status
     {
         get
@@ -219,7 +222,7 @@ public sealed class ConnectionManager : IAsyncDisposable
     {
         foreach (var peer in Volatile.Read(ref _ready))
         {
-            if (peer.PeerDeviceId == deviceId && peer.State == PeerState.Ready)
+            if (peer.PeerDeviceId == deviceId && peer.IsReady)
                 return peer;
         }
 
@@ -306,7 +309,7 @@ public sealed class ConnectionManager : IAsyncDisposable
     private PeerConnection? PairingPeer()
     {
         lock (_sync)
-            return _configuration.Config.Role == DeviceRole.Server ? _peers.Find(p => p.State == PeerState.Pairing) : _active;
+            return _configuration.Config.Role == DeviceRole.Server ? _peers.Find(p => p.State == PeerState.Pairing && !p.IsClosing) : _active;
     }
 
     /// <summary>Private IPv4 ranges and loopback. Everything else is refused (LAN only).</summary>
@@ -371,7 +374,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             .OrderByDescending(a => a.HasGateway)
             .ToList();
 
-    internal bool IsPinned(string fingerprint) => _configuration.FindPairedDevice(fingerprint) is not null;
+    internal PairedDevice? FindPin(string fingerprint) => _configuration.FindPairedDevice(fingerprint);
 
     /// <summary>
     /// Server: called once a client's Hello is validated. A new connection from the same device
@@ -387,8 +390,10 @@ public sealed class ConnectionManager : IAsyncDisposable
             if (_blocked.Contains(peer.PeerDeviceId))
                 return RejectReason.Disconnected;
 
-            var others = _peers.Where(p => p != peer && p.State != PeerState.Closed).ToList();
-            replaced = others.Where(p => p.PeerFingerprint == peer.PeerFingerprint || p.PeerDeviceId == peer.PeerDeviceId).ToList();
+            // The device ID is only trusted once the pin check vouched for it (no pairing needed):
+            // an unpaired stranger claiming a client's ID must not drop that client.
+            var others = _peers.Where(p => p != peer && p.State != PeerState.Closed && !p.IsClosing).ToList();
+            replaced = others.Where(p => p.PeerFingerprint == peer.PeerFingerprint || (!needsPairing && p.PeerDeviceId == peer.PeerDeviceId)).ToList();
             others.RemoveAll(replaced.Contains);
 
             if (needsPairing && others.Any(p => p.State == PeerState.Pairing))
@@ -425,16 +430,12 @@ public sealed class ConnectionManager : IAsyncDisposable
         var clientAddress = _clientAddress;
         _configuration.Update(config =>
         {
-            var index = config.PairedDevices.FindIndex(d => string.Equals(d.CertSha256, peer.PeerFingerprint, StringComparison.OrdinalIgnoreCase));
-            if (index >= 0)
+            ConfigurationManager.ReplacePairedDevice(config, peer.PeerFingerprint, d => d with
             {
-                config.PairedDevices[index] = config.PairedDevices[index] with
-                {
-                    DeviceId = peer.PeerDeviceId,
-                    Name = peer.PeerName,
-                    LastAddress = peer.RemoteEndPoint.Address.ToString(),
-                };
-            }
+                DeviceId = peer.PeerDeviceId,
+                Name = peer.PeerName,
+                LastAddress = peer.RemoteEndPoint.Address.ToString(),
+            });
 
             if (config.Role == DeviceRole.Client && clientAddress is not null)
                 config.LastServerAddress = clientAddress;
@@ -462,6 +463,7 @@ public sealed class ConnectionManager : IAsyncDisposable
 
         var bounds = ScreenManager.GetBounds(screens);
         _configuration.UpdateScreenSize(peer.PeerFingerprint, bounds.Width, bounds.Height);
+        ScreensReceived?.Invoke(peer.PeerDeviceId);
     }
 
     internal void OnInputReceived(Message message) => InputReceived?.Invoke(message);
@@ -473,8 +475,31 @@ public sealed class ConnectionManager : IAsyncDisposable
         var cts = new CancellationTokenSource();
         lock (_sync)
         {
+            // Never two loops. Overlapping calls (a double-clicked Connect) can find one already
+            // running here, after their StopAsync found none: stop it before starting this one.
+            var previous = _runCts;
+            var previousRun = _run;
             _runCts = cts;
-            _run = Task.Run(() => loop(cts.Token));
+            _run = Task.Run(async () =>
+            {
+                if (previous is not null)
+                {
+                    await previous.CancelAsync();
+                    try
+                    {
+                        await previousRun;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log.Error("Connection loop failed", ex);
+                    }
+                    catch (OperationCanceledException) { }
+
+                    previous.Dispose();
+                }
+
+                await loop(cts.Token);
+            });
         }
     }
 
@@ -501,8 +526,31 @@ public sealed class ConnectionManager : IAsyncDisposable
         {
             while (true)
             {
-                var tcp = await listener.AcceptTcpClientAsync(ct);
-                var remote = (IPEndPoint)tcp.Client.RemoteEndPoint!;
+                TcpClient tcp;
+                IPEndPoint remote;
+                try
+                {
+                    tcp = await listener.AcceptTcpClientAsync(ct);
+                }
+                catch (SocketException ex)
+                {
+                    // E.g. a connection reset while it waited in the backlog. Keep listening.
+                    Log.Warn($"Accepting a connection failed: {ex.SocketErrorCode}");
+                    await Task.Delay(100, ct);
+                    continue;
+                }
+
+                try
+                {
+                    remote = (IPEndPoint)tcp.Client.RemoteEndPoint!;
+                    tcp.NoDelay = true;
+                }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+                {
+                    tcp.Dispose(); // already gone
+                    continue;
+                }
+
                 if (!IsLanAddress(remote.Address))
                 {
                     Log.Warn($"Refused connection from non-LAN address {remote}.");
@@ -510,7 +558,6 @@ public sealed class ConnectionManager : IAsyncDisposable
                     continue;
                 }
 
-                tcp.NoDelay = true;
                 peers.RemoveAll(t => t.IsCompleted);
                 peers.Add(RunPeerAsync(new PeerConnection(tcp, remote, isServer: true, this), ct));
             }
@@ -631,12 +678,17 @@ public sealed class ConnectionManager : IAsyncDisposable
     {
         UpdateReadySnapshot(); // before publishing, so "Connected" means input can be sent
         Publish();
+
+        // Closing a Ready connection: release held input and return control now, not after the
+        // drain (up to 2 s more). Raised again when it has closed; the handlers are idempotent.
+        if (peer.WasReady && peer.State == PeerState.Ready && peer.IsClosing)
+            PeerDisconnected?.Invoke(peer.PeerDeviceId);
     }
 
     private void UpdateReadySnapshot()
     {
         lock (_sync)
-            Volatile.Write(ref _ready, _peers.Where(p => p.State == PeerState.Ready).ToArray());
+            Volatile.Write(ref _ready, _peers.Where(p => p.IsReady).ToArray());
     }
 
     private static async Task<IPAddress> ResolveAsync(string host, CancellationToken ct)
@@ -707,10 +759,10 @@ public sealed class ConnectionManager : IAsyncDisposable
         DateTime? window = role == DeviceRole.Server && _pairingWindowUntilUtc > DateTime.UtcNow ? _pairingWindowUntilUtc : null;
 
         var candidates = role == DeviceRole.Server ? _peers : (_active is { } a ? [a] : []);
-        var ready = candidates.Where(p => p.State == PeerState.Ready).ToList();
+        var ready = candidates.Where(p => p.IsReady).ToList();
         var peers = ready.Select(p => new PeerStatus(p.PeerDeviceId, p.PeerName, p.RemoteEndPoint.Address.ToString(), p.LatencyMs)).ToList();
 
-        if (candidates.Find(p => p.State == PeerState.Pairing) is { } pairing)
+        if (candidates.Find(p => p.State == PeerState.Pairing && !p.IsClosing) is { } pairing)
         {
             return new ConnectionStatus(role, ConnectionState.Pairing,
                 PeerName: pairing.PeerName,

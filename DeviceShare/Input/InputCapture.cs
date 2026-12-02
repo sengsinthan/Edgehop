@@ -18,6 +18,7 @@ public enum LeaveReason : uint
     Edge = 6,
     Paused = 7,
     Suspended = 8,
+    SecureDesktop = 9,
 }
 
 /// <summary>
@@ -39,6 +40,7 @@ public sealed unsafe class InputCapture : IDisposable
     private const uint WM_APP_EDGE = WM_APP + 6;    // cross the edge found by the hook (_switchEdge → _switchTarget)
     private const uint WM_APP_CHECK = WM_APP + 7;   // a client disconnected: leave it if it was the target
     private const uint WM_APP_PAUSE = WM_APP + 8;   // wParam: 0 resume, 1 pause, 2 toggle (hotkey)
+    private const uint WM_APP_DESKTOP = WM_APP + 9; // the input desktop changed (secure screen shown or closed)
 
     private const int ModLeftCtrl = 1 << 0;
     private const int ModRightCtrl = 1 << 1;
@@ -60,12 +62,12 @@ public sealed unsafe class InputCapture : IDisposable
     // Owned by the hook thread.
     private nint _mouseHook;
     private nint _keyboardHook;
+    private nint _desktopHook;
     private volatile bool _remote;
     private volatile bool _paused;      // switching paused (this session; survives role changes)
     private Guid _target;               // the client in control while _remote
     private volatile string? _targetName;
     private VirtualCursor? _cursor;     // on _target, in its pixels
-    private POINT _park;
     private POINT _savedLocal;
     private int _remoteButtons;
     private int _localButtons;
@@ -214,6 +216,12 @@ public sealed unsafe class InputCapture : IDisposable
             return;
         }
 
+        // Key and button releases made on a secure screen (Ctrl+Alt+Del, UAC, lock screen) never
+        // reach the hooks; this notices the switch so stale state can be dropped.
+        _desktopHook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, 0, &DesktopSwitchProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        if (_desktopHook == 0)
+            Log.Warn("Could not watch for desktop switches (secure screens).");
+
         Log.Info("Input hooks installed.");
         ready.Set();
 
@@ -235,6 +243,10 @@ public sealed unsafe class InputCapture : IDisposable
                     case WM_APP_REFRESH:
                         LoadSettings();
                         LeaveIfTargetGone();
+                        UpdateTargetScreens();
+                        continue;
+                    case WM_APP_DESKTOP:
+                        OnDesktopSwitched();
                         continue;
                     case WM_APP_LEAVE:
                         LeaveRemote((LeaveReason)msg.wParam);
@@ -266,7 +278,9 @@ public sealed unsafe class InputCapture : IDisposable
             UnhookWindowsHookEx(_mouseHook);
         if (_keyboardHook != 0)
             UnhookWindowsHookEx(_keyboardHook);
-        _mouseHook = _keyboardHook = 0;
+        if (_desktopHook != 0)
+            UnhookWinEvent(_desktopHook);
+        _mouseHook = _keyboardHook = _desktopHook = 0;
         s_current = null;
     }
 
@@ -378,7 +392,6 @@ public sealed unsafe class InputCapture : IDisposable
         {
             GetCursorPos(out _savedLocal);
             var (parkX, parkY) = ScreenManager.GetPrimaryScreen().Center;
-            _park = new POINT { X = parkX, Y = parkY };
             SetCursorPos(parkX, parkY);
             StartStaleGuard();
         }
@@ -399,6 +412,33 @@ public sealed unsafe class InputCapture : IDisposable
     {
         if (_remote && !_connections.IsClientReachable(_target))
             LeaveRemote(LeaveReason.Disconnected);
+    }
+
+    /// <summary>The client in control reported new monitors (its displays changed): map onto those from now on.</summary>
+    private void UpdateTargetScreens()
+    {
+        if (!_remote || _connections.GetClientScreens(_target) is not { Length: > 0 } screens || ReferenceEquals(screens, _targetMonitors))
+            return;
+
+        _targetMonitors = screens;
+        _cursor = new VirtualCursor(screens, _cursor!.X, _cursor.Y);
+        _connections.TrySendInput(_target, new MouseMoveMessage(_cursor.X, _cursor.Y));
+        Log.Info($"{_targetName} changed its screens; cursor at {_cursor.X},{_cursor.Y}.");
+    }
+
+    /// <summary>
+    /// A secure screen (Ctrl+Alt+Del, UAC prompt, lock screen) came or went. The hooks don't see
+    /// input there, so releases made on it never reached them: return control here (the client
+    /// releases everything on Leave) and start over from the real key and button state.
+    /// </summary>
+    private void OnDesktopSwitched()
+    {
+        LeaveRemote(LeaveReason.SecureDesktop);
+        _router.Reset();
+        InitializeModifiers();
+        _localButtons = 0;
+        _suppressKeyUp = 0;
+        _dwell.Reset();
     }
 
     private void StartStaleGuard()
@@ -456,6 +496,9 @@ public sealed unsafe class InputCapture : IDisposable
             case LeaveReason.Suspended:
                 Notify("Going to sleep: control returned to this computer.");
                 break;
+            case LeaveReason.SecureDesktop:
+                Notify("Windows showed a secure screen (Ctrl+Alt+Del, UAC or lock): control returned to this computer.");
+                break;
         }
     }
 
@@ -505,6 +548,14 @@ public sealed unsafe class InputCapture : IDisposable
         }
 
         return CallNextHookEx(0, nCode, wParam, lParam);
+    }
+
+    /// <summary>Out-of-context WinEvent, so it runs on the hook thread's message loop. Defers the work to it.</summary>
+    [UnmanagedCallersOnly]
+    private static void DesktopSwitchProc(nint hook, uint eventType, nint hwnd, int idObject, int idChild, uint eventThread, uint eventTime)
+    {
+        if (s_current is { } self)
+            PostThreadMessageW(self._threadId, WM_APP_DESKTOP, 0, 0);
     }
 
     /// <summary>Returns true to suppress the event locally.</summary>
@@ -570,11 +621,16 @@ public sealed unsafe class InputCapture : IDisposable
 
         // Track modifiers ourselves: while remote they're suppressed, so Windows' own key state
         // (GetAsyncKeyState) never sees them and the hotkeys, including the emergency one, would stop working.
-        TrackModifier(vk, down);
+        // AltGr's fake LCtrl (scan code | 0x200) isn't Ctrl: AltGr+Shift+S must type, not pause.
+        if ((info->scanCode & 0x200) == 0)
+            TrackModifier(vk, down);
 
-        if (!down && vk == _suppressKeyUp)
+        if (vk == _suppressKeyUp)
         {
-            _suppressKeyUp = 0; // the release of a hotkey key whose press we swallowed
+            // The auto-repeat and release of a hotkey key whose press ran the hotkey: swallow them,
+            // or holding the hotkey would toggle pause or cycle clients on every repeat.
+            if (!down)
+                _suppressKeyUp = 0;
             return true;
         }
 
@@ -684,8 +740,12 @@ public sealed unsafe class InputCapture : IDisposable
     /// </summary>
     private void OnRemoteMove(MSLLHOOKSTRUCT* info)
     {
-        var dx = info->pt.X - _park.X;
-        var dy = info->pt.Y - _park.Y;
+        // Relative to where the parked cursor really is. Usually the park point, but a display
+        // change or an app calling SetCursorPos can move it, and a delta from the old park point
+        // would then push the virtual cursor further on every event.
+        GetCursorPos(out var parked);
+        var dx = info->pt.X - parked.X;
+        var dy = info->pt.Y - parked.Y;
         if ((dx | dy) == 0)
             return;
 

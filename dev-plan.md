@@ -53,7 +53,7 @@ The role (server or client) is chosen in the UI and stored in config. The **clie
 | Class | Responsibility | Runs on |
 |---|---|---|
 | `InputCapture` | Installs `WH_MOUSE_LL` / `WH_KEYBOARD_LL`. Decides to suppress or pass through via a mode flag. Turns raw events into `InputEvent` and enqueues them. Detects the emergency hotkey. | Dedicated hook thread with a message loop |
-| `InputInjector` | Turns received messages into `SendInput`. Tracks pressed keys and buttons, and releases them all on `Leave`, `ReleaseAll`, or disconnect. | Connection read loop |
+| `InputInjector` | Turns received messages into `SendInput`. Tracks pressed keys and buttons, and releases them all on `Leave` or disconnect. | Connection read loop |
 | `ScreenManager` | Monitor enumeration, layout links, edge detection with a dwell timer, coordinate mapping, and the server's **virtual cursor** on the active client. Pure logic, unit tested. | Called from the hook thread (cheap, no I/O) |
 | `ConnectionManager` | TCP listener or connector, `SslStream`, framing, handshake, pairing, heartbeat, reconnect with backoff, send queue with mouse-move coalescing. | async I/O |
 | `DeviceDiscovery` | UDP broadcast announce and listen (Phase 5). | async I/O |
@@ -83,7 +83,7 @@ Rules:
 
 When control is on a client:
 1. The server **parks** its real cursor at the centre of its primary monitor (`SetCursorPos`) and suppresses all mouse events (the hook returns `1`).
-2. Each suppressed move gives `pt` (the position the cursor *would* move to, after the server's pointer acceleration). `delta = pt - parkPoint`.
+2. Each suppressed move gives `pt` (the position the cursor *would* move to, after the server's pointer acceleration). `delta = pt - cursor`, where `cursor` is the real cursor position (`GetCursorPos`). That is normally the park point, but a display change or another app can move the parked cursor, and a delta from a stale park point would push the virtual cursor further on every event.
 3. The server applies `delta` to a **virtual cursor** in the client's pixel space, clamped to the client's monitors (from `ScreenInfo`). A move that lands in a gap of a non-rectangular layout stops at the edge of the current monitor, like the real Windows cursor.
 4. The server sends the **absolute** virtual-cursor position. The client injects it with `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` (normalized 0–65535).
 5. Because the server knows exactly where the virtual cursor is, it detects the **return edge itself**. The client never decides when to switch.
@@ -177,13 +177,13 @@ The server only answers with Hello once it has accepted the client, so the clien
 | **Hook timeout** (`LowLevelHooksTimeout`, ~1 s). Windows 7+ silently removes slow hooks. | All capture stops with no error. | Callback does no I/O (see §2.3). Optional watchdog: if no hook events while the mouse moves, reinstall. |
 | **UIPI on the server:** non-elevated LL hooks may not receive input while an elevated window has focus. | Capture pauses over admin windows. | Documented limitation. Optional "Run as administrator". |
 | **UIPI on the client:** `SendInput` into elevated windows is silently dropped (the return value doesn't show it). | Can't type into admin apps on the client. | Documented. Optional "Run as administrator" on the client. |
-| **Secure desktop** (UAC prompt, lock screen, Ctrl+Alt+Del). Hooks and `SendInput` don't operate there. | No control on those screens. | By design. On a session lock or secure-desktop switch (`WTSRegisterSessionNotification`), the server forces local mode and sends `ReleaseAll`. |
+| **Secure desktop** (UAC prompt, lock screen, Ctrl+Alt+Del). Hooks and `SendInput` don't operate there. | No control on those screens. | By design. On a session lock (`SystemEvents.SessionSwitch`) or any input-desktop switch (`EVENT_SYSTEM_DESKTOPSWITCH` WinEvent on the hook thread), the server forces local mode, so the client releases everything on `Leave`. On a desktop switch the hook also drops its key routing and modifier state and re-reads the real key state: releases made on the secure screen never reach it, and stale Ctrl/Alt would fire hotkeys later. |
 | **Ctrl+Alt+Del and Win+L** can't be blocked by hooks. | Pressed while remote, they act on the **server**. | Documented. Win+L locks the server, which triggers the session-lock handling above. |
 | **`MOUSEEVENTF_ABSOLUTE` normalization** rounds to 0–65535. | Off-by-one pixel, cursor can't reach the last pixel or edge. | Correct rounding formula. Unit-tested. Clamp inside bounds. |
 | **DPI virtualization:** without Per-Monitor V2, coordinates are scaled. | Wrong edges and mapping. | PMv2 in `app.manifest`. All geometry in physical pixels. |
 | **SChannel + ephemeral keys:** `SslStream` on Windows fails with an in-memory-only private key. | TLS handshake error. | Export to PFX and always load from it (`UserKeySet`, not `EphemeralKeySet`). Avoid `PersistKeySet`, which leaves a key file in the profile on every load. |
 | **Session 0:** services can't hook or inject desktop input. | | Normal desktop app only (spec §2). |
-| **SetCursorPos** while parking may produce a synthetic move. | A fake delta. | Ignore moves whose `pt` equals the park point right after a warp. Verify in Phase 2. |
+| **SetCursorPos** while parking may produce a synthetic move. | A fake delta. | After a warp (park or restore), drop the first move if its timestamp isn't newer than the warp (§2.4). A synthetic move to the park point gives a zero delta anyway. |
 | **Pinned cursor visible on server** while remote. | Cosmetic. The cursor sits at the centre of the server's screen. | Accept for MVP. Revisit later (polish). |
 
 ---
@@ -240,7 +240,7 @@ DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceSh
 |---|---|---|---|
 | R1 | **Edge detection:** when the cursor is pinned at the screen edge, `pt` may be clamped, so the push direction is unclear. | ~~High~~ Resolved | Prototyped in Phase 4: `pt` is **not** clamped (it lies past the edge while pushing), so a push is "`pt` beyond a switch edge". Confirm with real hardware in the Phase 4 two-PC test. |
 | R2 | **Multi-monitor edges:** an edge between two local monitors must not switch. Non-rectangular layouts. | Medium | An edge counts only when no local monitor contains the neighbouring pixel. Table-driven tests with real layouts. |
-| R3 | **Stuck keys/buttons** across switch, disconnect, lock, or crash. | High | Key routing table, `ReleaseAll` on Leave/disconnect/lock, client releases on its own when the heartbeat times out, no switching while a button is held. |
+| R3 | **Stuck keys/buttons** across switch, disconnect, lock, or crash. | High | Key routing table, client releases everything on Leave/disconnect (the server leaves on lock and on a secure-desktop switch), client releases on its own when the heartbeat times out, no switching while a button is held. |
 | R4 | **Hook removed** due to a slow callback or GC'd delegate. | Medium | Delegate held in a static field. No I/O in the callback. Watchdog/reinstall. Log hook (re)installs. |
 | R5 | **Losing control** (input suppressed, client unreachable). | Medium | Emergency hotkey from Phase 2. Disconnect forces local mode. Heartbeat timeout forces local mode. |
 | R6 | **Injection blocked silently** by UIPI. | Certain (in some cases) | Document. Optional elevation. Log the foreground window's integrity level when injection seems ineffective (diagnostics only). |

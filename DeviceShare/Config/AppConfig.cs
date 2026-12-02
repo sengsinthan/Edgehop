@@ -25,6 +25,7 @@ public sealed class AppConfig
     /// <summary>Client only: the server address last connected to successfully (host or host:port).</summary>
     public string? LastServerAddress { get; set; }
 
+    /// <summary>Replaced on every change, never changed in place: the UI enumerates it without a lock.</summary>
     public List<PairedDevice> PairedDevices { get; set; } = [];
 
     /// <summary>

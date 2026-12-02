@@ -283,6 +283,25 @@ public sealed class ConfigurationManagerTests : IDisposable
         Assert.Equal((2560, 1440), (device.ScreenWidth, device.ScreenHeight));
     }
 
+    [Fact]
+    public void PairedDeviceChanges_ReplaceTheList_SoReadersEnumeratingItDontThrow()
+    {
+        var manager = LoadedWithClients(out var b, out _);
+        var cert = manager.Config.PairedDevices.First(d => d.DeviceId == b).CertSha256;
+        var before = manager.Config.PairedDevices;
+        var countBefore = before.Count;
+
+        using var reading = before.GetEnumerator();
+        reading.MoveNext();
+        manager.UpdateScreenSize(cert, 2560, 1440);
+        manager.AddOrUpdatePairedDevice(new PairedDevice { DeviceId = Guid.NewGuid(), Name = "D", CertSha256 = new string('D', 64) });
+        manager.RemovePairedDevice(b);
+
+        reading.MoveNext(); // would throw "Collection was modified" if changed in place
+        Assert.Equal(countBefore, before.Count);
+        Assert.NotSame(before, manager.Config.PairedDevices);
+    }
+
     private ConfigurationManager LoadedWithClients(out Guid b, out Guid c)
     {
         var manager = new ConfigurationManager(_dir.Path);

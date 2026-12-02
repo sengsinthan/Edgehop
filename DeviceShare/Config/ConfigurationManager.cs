@@ -136,11 +136,12 @@ public sealed partial class ConfigurationManager
 
     /// <summary>Adds a device, replacing any entry with the same device ID or certificate.</summary>
     public void AddOrUpdatePairedDevice(PairedDevice device) => Update(config =>
-    {
-        config.PairedDevices.RemoveAll(d =>
-            d.DeviceId == device.DeviceId || string.Equals(d.CertSha256, device.CertSha256, StringComparison.OrdinalIgnoreCase));
-        config.PairedDevices.Add(device);
-    });
+        config.PairedDevices =
+        [
+            .. config.PairedDevices.Where(d =>
+                d.DeviceId != device.DeviceId && !string.Equals(d.CertSha256, device.CertSha256, StringComparison.OrdinalIgnoreCase)),
+            device,
+        ]);
 
     /// <summary>Removes a paired device (its pin) and takes it out of the layout. Returns the removed entry.</summary>
     public PairedDevice? RemovePairedDevice(Guid deviceId)
@@ -149,7 +150,7 @@ public sealed partial class ConfigurationManager
         Update(config =>
         {
             removed = config.PairedDevices.Find(d => d.DeviceId == deviceId);
-            config.PairedDevices.RemoveAll(d => d.DeviceId == deviceId);
+            config.PairedDevices = [.. config.PairedDevices.Where(d => d.DeviceId != deviceId)];
             config.Layout = ScreenLayout.RemoveDevice(config.Layout, deviceId);
         });
 
@@ -190,11 +191,22 @@ public sealed partial class ConfigurationManager
 
     /// <summary>Server: remembers a client's screen size for the layout editor (also while it's offline).</summary>
     public void UpdateScreenSize(string certSha256, int width, int height) => Update(config =>
+        ReplacePairedDevice(config, certSha256, d => d with { ScreenWidth = width, ScreenHeight = height }));
+
+    /// <summary>
+    /// For use inside <see cref="Update"/>: changes the entry with this certificate, if any. The list
+    /// is replaced, never changed in place, because the UI reads it without the lock.
+    /// </summary>
+    public static void ReplacePairedDevice(AppConfig config, string certSha256, Func<PairedDevice, PairedDevice> change)
     {
         var index = config.PairedDevices.FindIndex(d => string.Equals(d.CertSha256, certSha256, StringComparison.OrdinalIgnoreCase));
-        if (index >= 0)
-            config.PairedDevices[index] = config.PairedDevices[index] with { ScreenWidth = width, ScreenHeight = height };
-    });
+        if (index < 0)
+            return;
+
+        List<PairedDevice> devices = [.. config.PairedDevices];
+        devices[index] = change(devices[index]);
+        config.PairedDevices = devices;
+    }
 
     /// <summary>Drops links to computers that are no longer paired; clears a layout that doesn't validate.</summary>
     private static bool RepairLayout(AppConfig config)

@@ -67,6 +67,7 @@ public partial class App : Application
         _connections.InputReceived += _injector.Handle;
         _connections.PeerDisconnected += OnPeerDisconnected;
         _connections.PeerReady += _ => _capture?.Refresh(); // a new client may have been placed in the layout
+        _connections.ScreensReceived += _ => _capture?.Refresh(); // the client in control may have new monitors
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;

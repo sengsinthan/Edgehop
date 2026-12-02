@@ -193,6 +193,18 @@ internal static unsafe partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
 
+    public const uint EVENT_SYSTEM_DESKTOPSWITCH = 0x0020;
+    public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+    /// <summary>Out-of-context events are delivered through the calling thread's message loop.</summary>
+    [LibraryImport("user32.dll")]
+    public static partial nint SetWinEventHook(uint eventMin, uint eventMax, nint hmodWinEventProc,
+        delegate* unmanaged<nint, uint, nint, int, int, uint, uint, void> pfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool UnhookWinEvent(nint hWinEventHook);
+
     [LibraryImport("user32.dll")]
     public static partial int GetMessageW(out MSG lpMsg, nint hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
 

@@ -190,7 +190,8 @@ public partial class MainWindow : Window
     private void RenderDevices(ConnectionStatus status, bool isServer)
     {
         var config = _configuration.Config;
-        var connected = status.ConnectedPeers.ToDictionary(p => p.DeviceId);
+        // Tolerates the same device twice (a paired device claiming another's ID): a throw here would end the app.
+        var connected = status.ConnectedPeers.DistinctBy(p => p.DeviceId).ToDictionary(p => p.DeviceId);
         List<DeviceRow> rows;
 
         if (isServer)

@@ -108,7 +108,13 @@ public sealed class PeerConnection
     /// <summary>The connection reached <see cref="PeerState.Ready"/> at some point.</summary>
     public bool WasReady { get; private set; }
 
-    private bool IsClosing => Volatile.Read(ref _closeReason) is not null;
+    /// <summary>
+    /// Ready and not closing. A closed connection stays <see cref="PeerState.Ready"/> for up to 2 s
+    /// while it drains (see <see cref="Close"/>); it no longer counts as connected.
+    /// </summary>
+    public bool IsReady => _state == PeerState.Ready && !IsClosing;
+
+    public bool IsClosing => Volatile.Read(ref _closeReason) is not null;
 
     /// <summary>Runs the connection until it closes. Never throws; see <see cref="CloseReason"/>.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -203,21 +209,31 @@ public sealed class PeerConnection
             }
             catch (ObjectDisposedException) { }
         });
+
+        // Right away, not after the drain: the owner stops sending to it and releases held input.
+        Changed?.Invoke(this);
     }
 
     public void ConfirmPairing()
     {
+        bool complete;
         lock (_sync)
         {
             if (_state != PeerState.Pairing || _localConfirmed || IsClosing)
                 return;
             _localConfirmed = true;
+            complete = _remoteConfirmed;
+
+            // The other computer hasn't confirmed: it waits for this. Queued inside the lock, so it
+            // goes out before anything sent on Ready, whichever thread completes the pairing.
+            if (!complete)
+                Send(new PairConfirmMessage());
         }
 
         Log.Info($"Pairing with {PeerName} confirmed locally.");
-        Send(new PairConfirmMessage());
         Changed?.Invoke(this);
-        TryCompletePairing();
+        if (complete)
+            CompletePairing(sendConfirm: true);
     }
 
     public void CancelPairing()
@@ -293,7 +309,8 @@ public sealed class PeerConnection
         SetState(PeerState.Handshake);
 
         var config = _owner.Config;
-        var pinned = _owner.IsPinned(PeerFingerprint);
+        var pin = _owner.FindPin(PeerFingerprint);
+        var pinned = pin is not null;
         var localRole = _isServer ? DeviceRole.Server : DeviceRole.Client;
 
         if (!_isServer)
@@ -328,6 +345,15 @@ public sealed class PeerConnection
         PeerDeviceId = hello.DeviceId;
         PeerName = SanitizeName(hello.Name);
         var bothPinned = pinned && hello.PeerPinned;
+
+        // The device ID is only a claim; the pinned certificate is the identity. A paired device
+        // must not pose as another one (and take its connection, its layout slot or its input).
+        if (bothPinned && pin!.DeviceId != hello.DeviceId)
+        {
+            Close($"{PeerName} sent a device ID that doesn't match its pairing. Unpair it and pair again.",
+                RejectReason.NotPaired, fatal: true);
+            return;
+        }
 
         if (_isServer)
         {
@@ -375,24 +401,44 @@ public sealed class PeerConnection
         }, CancellationToken.None);
     }
 
-    private void TryCompletePairing()
+    private void OnRemoteConfirmed()
+    {
+        bool complete;
+        lock (_sync)
+        {
+            _remoteConfirmed = true;
+            complete = _localConfirmed; // our PairConfirm was already queued in ConfirmPairing
+        }
+
+        if (complete)
+            CompletePairing(sendConfirm: false);
+    }
+
+    /// <param name="sendConfirm">
+    /// This computer confirmed last. The other one becomes Ready as soon as it reads our PairConfirm
+    /// and may send ScreenInfo, clipboard or input at once, so pin and become Ready before sending it.
+    /// </param>
+    private void CompletePairing(bool sendConfirm)
     {
         lock (_sync)
         {
-            if (!_localConfirmed || !_remoteConfirmed || _pairingCompleted || _state != PeerState.Pairing || IsClosing)
+            if (_pairingCompleted || _state != PeerState.Pairing || IsClosing)
                 return;
             _pairingCompleted = true;
         }
 
         _owner.OnPaired(this);
-        BecomeReady();
+        BecomeReady(sendConfirm ? new PairConfirmMessage() : null);
     }
 
-    private void BecomeReady()
+    /// <param name="first">Sent before anything <see cref="ConnectionManager.OnReady"/> sends.</param>
+    private void BecomeReady(Message? first = null)
     {
         WasReady = true;
         Log.Info($"Connected to {PeerName} ({RemoteEndPoint})");
         SetState(PeerState.Ready);
+        if (first is not null)
+            Send(first);
         _owner.OnReady(this);
     }
 
@@ -431,9 +477,7 @@ public sealed class PeerConnection
                     break;
 
                 case PairConfirmMessage when _state == PeerState.Pairing:
-                    lock (_sync)
-                        _remoteConfirmed = true;
-                    TryCompletePairing();
+                    OnRemoteConfirmed();
                     break;
 
                 case RejectMessage reject:
@@ -576,7 +620,18 @@ public sealed class PeerConnection
         try
         {
             buffer[0] = type;
-            await _ssl.ReadExactlyAsync(buffer.AsMemory(1, length - 1), ct);
+
+            // A large frame (clipboard) can take seconds on a slow link. Data still arriving is a
+            // sign of life, so the heartbeat must not time out partway through it.
+            var body = buffer.AsMemory(1, length - 1);
+            while (body.Length > 0)
+            {
+                var read = await _ssl.ReadAsync(body, ct);
+                if (read == 0)
+                    throw new EndOfStreamException();
+                Interlocked.Exchange(ref _lastReceivedTicks, Environment.TickCount64);
+                body = body[read..];
+            }
 
             Interlocked.Exchange(ref _lastReceivedTicks, Environment.TickCount64);
             return Protocol.Read(buffer.AsSpan(0, length));
