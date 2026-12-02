@@ -132,14 +132,12 @@
                         <Border Background="#F6F8FA" CornerRadius="4" Padding="12,10" Margin="0,14,0,0">
                             <StackPanel>
                                 <TextBlock x:Name="RemoteModeText" FontWeight="SemiBold" Foreground="#0969DA" Margin="0,0,0,6" Visibility="Collapsed" />
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <TextBlock Text="The other computer is" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <ComboBox x:Name="ClientEdgeCombo" MinWidth="150" SelectionChanged="ClientEdge_SelectionChanged" />
-                                </StackPanel>
+                                <Button Content="Arrange screens…" Click="ArrangeScreens_Click" HorizontalAlignment="Left" Margin="0,0,0,6" />
+                                <TextBlock x:Name="LayoutSummaryText" Style="{StaticResource Muted}" Foreground="#1F2328" Margin="0,0,0,6" />
                                 <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,8" TextWrapping="Wrap" />
                                 <TextBlock Style="{StaticResource Muted}">
-                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the other computer" /><LineBreak />
-                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back" /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the next computer" /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back here" /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+Esc" /><Run Text="  emergency: always returns control here" />
                                 </TextBlock>
                                 <TextBlock x:Name="NoticeText" Style="{StaticResource Muted}" Foreground="#9A6700" Margin="0,6,0,0" Visibility="Collapsed" />
@@ -148,13 +146,44 @@
                     </StackPanel>
 
                     <StackPanel x:Name="ClientPanel" Margin="0,14,0,0">
-                        <TextBlock Style="{StaticResource Label}" Text="Server address (IP, or IP:port)" />
+                        <TextBlock Style="{StaticResource Label}" Text="Server address (IP, or IP:port). Servers found on this network are listed below." />
                         <DockPanel>
                             <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect" Click="Disconnect_Click" Margin="8,0,0,0" />
                             <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="Connect" Click="Connect_Click" Margin="8,0,0,0" IsDefault="True" />
                             <TextBox x:Name="ServerAddressBox" Padding="4,3" VerticalContentAlignment="Center" />
                         </DockPanel>
                     </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Devices: server = paired clients; client = servers on the network and paired servers -->
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock x:Name="DevicesHeading" Style="{StaticResource Heading}" Text="Devices" />
+                    <TextBlock x:Name="DevicesEmptyText" Style="{StaticResource Muted}" />
+                    <ItemsControl x:Name="DeviceList" Grid.IsSharedSizeScope="True">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Width="9" Height="9" Margin="0,5,10,0" VerticalAlignment="Top" Fill="{Binding StatusBrush}" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Detail}" Foreground="#57606A" FontSize="12" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
+                                            Visibility="{Binding ActionVisibility}" Click="DeviceAction_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    <Button Grid.Column="3" Content="Unpair" Visibility="{Binding UnpairVisibility}"
+                                            Click="Unpair_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 

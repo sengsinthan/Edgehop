@@ -82,12 +82,6 @@ public sealed partial class ConfigurationManager
                 changed = true;
             }
 
-            if (!Enum.IsDefined(config.ClientEdge))
-            {
-                config.ClientEdge = ScreenEdge.Right;
-                changed = true;
-            }
-
             if (config.SwitchDelayMs is < 0 or > AppConfig.MaxSwitchDelayMs)
             {
                 Log.Warn($"Invalid switch delay {config.SwitchDelayMs} ms in config, using {AppConfig.DefaultSwitchDelayMs}.");

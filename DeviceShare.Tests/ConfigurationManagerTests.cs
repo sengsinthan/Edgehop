@@ -87,13 +87,13 @@ public sealed class ConfigurationManagerTests : IDisposable
 
         manager.Load();
 
-        Assert.Equal(Screens.ScreenEdge.Right, manager.Config.ClientEdge);
         Assert.Equal(AppConfig.DefaultSwitchDelayMs, manager.Config.SwitchDelayMs);
         Assert.Equal(AppConfig.DefaultCornerSize, manager.Config.CornerSize);
+        Assert.Empty(manager.Config.Layout);
     }
 
     [Fact]
-    public void EdgeSettings_AreKept()
+    public void EdgeSettings_AreKept_AndThePhase4ClientEdgeIsIgnored()
     {
         File.WriteAllText(_dir.File("config.json"),
             $$"""{ "DeviceId": "{{Guid.NewGuid()}}", "DisplayName": "X", "ClientEdge": "Top", "SwitchDelayMs": 0, "CornerSize": 40 }""");
@@ -101,24 +101,21 @@ public sealed class ConfigurationManagerTests : IDisposable
 
         manager.Load();
 
-        Assert.Equal(Screens.ScreenEdge.Top, manager.Config.ClientEdge);
         Assert.Equal(0, manager.Config.SwitchDelayMs);
         Assert.Equal(40, manager.Config.CornerSize);
     }
 
     [Theory]
-    [InlineData("0", 150, 10)]
-    [InlineData("9", -1, -1)]
-    [InlineData("\"Right\"", AppConfig.MaxSwitchDelayMs + 1, AppConfig.MaxCornerSize + 1)]
-    public void InvalidEdgeSettings_AreResetToDefaults(string edge, int delay, int corner)
+    [InlineData(-1, -1)]
+    [InlineData(AppConfig.MaxSwitchDelayMs + 1, AppConfig.MaxCornerSize + 1)]
+    public void InvalidEdgeSettings_AreResetToDefaults(int delay, int corner)
     {
         File.WriteAllText(_dir.File("config.json"),
-            $$"""{ "DeviceId": "{{Guid.NewGuid()}}", "DisplayName": "X", "ClientEdge": {{edge}}, "SwitchDelayMs": {{delay}}, "CornerSize": {{corner}} }""");
+            $$"""{ "DeviceId": "{{Guid.NewGuid()}}", "DisplayName": "X", "SwitchDelayMs": {{delay}}, "CornerSize": {{corner}} }""");
         var manager = new ConfigurationManager(_dir.Path);
 
         manager.Load();
 
-        Assert.Equal(Screens.ScreenEdge.Right, manager.Config.ClientEdge);
         Assert.Equal(AppConfig.DefaultSwitchDelayMs, manager.Config.SwitchDelayMs);
         Assert.Equal(AppConfig.DefaultCornerSize, manager.Config.CornerSize);
     }

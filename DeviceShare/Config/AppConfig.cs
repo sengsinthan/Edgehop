@@ -34,9 +34,6 @@ public sealed class AppConfig
     /// </summary>
     public List<LayoutLink> Layout { get; set; } = [];
 
-    /// <summary>Server only: the side of this computer's screens where the client sits.</summary>
-    public ScreenEdge ClientEdge { get; set; } = ScreenEdge.Right;
-
     /// <summary>How long (ms) the cursor must push against a switch edge before control moves.</summary>
     public int SwitchDelayMs { get; set; } = DefaultSwitchDelayMs;
 

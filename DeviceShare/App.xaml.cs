@@ -57,7 +57,7 @@ public partial class App : Application
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
 
-        MainWindow = new MainWindow(configuration, _certificate, _connections, _capture);
+        MainWindow = new MainWindow(configuration, _certificate, _connections, _capture, _discovery);
         MainWindow.Show();
 
         if (config.Role == DeviceRole.Server)

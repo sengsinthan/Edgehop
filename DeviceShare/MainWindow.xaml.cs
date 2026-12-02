@@ -20,23 +20,17 @@ public partial class MainWindow : Window
     private static readonly Brush Red = Frozen("#CF222E");
     private static readonly Brush Grey = Frozen("#8C959F");
 
-    private static readonly EdgeChoice[] EdgeChoices =
-    [
-        new(ScreenEdge.Right, "to the right"),
-        new(ScreenEdge.Left, "to the left"),
-        new(ScreenEdge.Top, "above"),
-        new(ScreenEdge.Bottom, "below"),
-    ];
-
     private readonly ConfigurationManager _configuration;
     private readonly ConnectionManager _connections;
     private readonly InputCapture _capture;
+    private readonly DeviceDiscovery _discovery;
     private readonly DispatcherTimer _clock;
     private readonly bool _initializing;
     private ConnectionStatus _status;
     private DateTime _noticeUntilUtc;
 
-    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture)
+    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
+        DeviceDiscovery discovery)
     {
         _initializing = true;
         InitializeComponent();
@@ -44,6 +38,7 @@ public partial class MainWindow : Window
         _configuration = configuration;
         _connections = connections;
         _capture = capture;
+        _discovery = discovery;
         var config = configuration.Config;
 
         NameText.Text = config.DisplayName;
@@ -53,10 +48,8 @@ public partial class MainWindow : Window
         ServerRoleRadio.IsChecked = config.Role == DeviceRole.Server;
         ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
         ServerAddressBox.Text = config.LastServerAddress ?? "";
-        ClientEdgeCombo.ItemsSource = EdgeChoices;
-        ClientEdgeCombo.DisplayMemberPath = nameof(EdgeChoice.Text);
-        ClientEdgeCombo.SelectedItem = EdgeChoices.FirstOrDefault(c => c.Edge == config.ClientEdge);
-        RenderEdgeHint(config.ClientEdge);
+        EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
 
         // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
         var portSuffix = config.Port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{config.Port}");
@@ -70,6 +63,7 @@ public partial class MainWindow : Window
         connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
         capture.ModeChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
         capture.Notice += message => Dispatcher.InvokeAsync(() => ShowNotice(message));
+        discovery.ServersChanged += () => Dispatcher.InvokeAsync(() => Render(_status));
 
         // Refreshes countdowns (reconnect, pairing window).
         _clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Render(_status), Dispatcher);
@@ -92,7 +86,7 @@ public partial class MainWindow : Window
         {
             ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", Green),
             ConnectionState.Pairing => ($"Pairing with {status.PeerName}", Blue),
-            ConnectionState.Listening => ("Waiting for a client to connect", Amber),
+            ConnectionState.Listening => ("Waiting for clients to connect", Amber),
             ConnectionState.Connecting => ("Connecting…", Amber),
             ConnectionState.Reconnecting => ($"Reconnecting in {SecondsUntil(status.RetryAtUtc, now)} s", Amber),
             _ => ("Not connected", status.Message is null ? Grey : Red),
@@ -116,7 +110,7 @@ public partial class MainWindow : Window
 
         // Server: where the mouse is, and short-lived notices.
         RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
-        RemoteModeText.Text = $"The mouse and keyboard are on {status.PeerName ?? "the other computer"}.";
+        RemoteModeText.Text = $"The mouse and keyboard are on {_capture.RemoteName ?? "another computer"}.";
         NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
 
         // Client.
@@ -132,6 +126,121 @@ public partial class MainWindow : Window
             ConfirmPairingButton.IsEnabled = !status.PairingConfirmedLocally;
             PairingWaitingText.Visibility = status.PairingConfirmedLocally ? Visibility.Visible : Visibility.Collapsed;
         }
+
+        RenderDevices(status, isServer);
+    }
+
+    /// <summary>
+    /// Server: each paired client (connected / disconnected by you / offline) with Disconnect or
+    /// Reconnect and Unpair. Client: servers heard on the network plus paired ones, with Connect and Unpair.
+    /// </summary>
+    private void RenderDevices(ConnectionStatus status, bool isServer)
+    {
+        var config = _configuration.Config;
+        var connected = status.ConnectedPeers.ToDictionary(p => p.DeviceId);
+        List<DeviceRow> rows;
+
+        if (isServer)
+        {
+            DevicesHeading.Text = "Paired computers";
+            DevicesEmptyText.Text = "No paired computers yet. Click \"Pair new device\", then connect from the other computer.";
+            rows = config.PairedDevices
+                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(d =>
+                {
+                    if (connected.TryGetValue(d.DeviceId, out var peer))
+                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}", Green, "Disconnect", true, true, null);
+                    if (_connections.IsBlocked(d.DeviceId))
+                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null);
+                    return new DeviceRow(d.DeviceId, d.Name, d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}",
+                        Grey, "", false, true, null);
+                })
+                .ToList();
+            LayoutSummaryText.Text = UI.LayoutWindow.Describe(config.Layout, config.DeviceId, NameOf);
+        }
+        else
+        {
+            DevicesHeading.Text = "Servers";
+            DevicesEmptyText.Text = "Looking for servers on this network… Make sure DeviceShare runs as server on the other computer.";
+            var discovered = _discovery.Servers.ToDictionary(s => s.DeviceId);
+            var ids = discovered.Keys.Union(config.PairedDevices.Select(d => d.DeviceId)).ToList();
+            rows = ids
+                .Select(id =>
+                {
+                    var paired = config.PairedDevices.Find(d => d.DeviceId == id);
+                    discovered.TryGetValue(id, out var heard);
+                    var name = heard?.Name ?? paired?.Name ?? "Unknown";
+                    var address = heard is not null
+                        ? heard.Port == AppConfig.DefaultPort ? heard.Address : string.Create(CultureInfo.InvariantCulture, $"{heard.Address}:{heard.Port}")
+                        : paired?.LastAddress;
+                    var pairedText = paired is null ? "not paired yet" : "paired";
+
+                    if (connected.ContainsKey(id))
+                        return new DeviceRow(id, name, $"Connected · {address}", Green, "Connected", false, true, address);
+                    if (heard is not null)
+                        return new DeviceRow(id, name, $"On this network · {address} · {pairedText}", Blue, "Connect", true, paired is not null, address);
+                    return new DeviceRow(id, name, address is null ? "Not found on this network" : $"Not found on this network · last at {address}",
+                        Grey, "Connect", address is not null, true, address);
+                })
+                .OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+        }
+
+        DevicesEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // Rebuild only on change: recreating the buttons every second would swallow clicks.
+        if (DeviceList.ItemsSource is not IEnumerable<DeviceRow> old || !old.SequenceEqual(rows))
+            DeviceList.ItemsSource = rows;
+    }
+
+    private string NameOf(Guid id) =>
+        id == _configuration.Config.DeviceId ? "this computer" : _configuration.Config.PairedDevices.Find(d => d.DeviceId == id)?.Name ?? "Unknown";
+
+    private void ArrangeScreens_Click(object sender, RoutedEventArgs e)
+    {
+        var editor = new UI.LayoutWindow(_configuration, _connections) { Owner = this };
+        if (editor.ShowDialog() == true)
+        {
+            _capture.Refresh();
+            Render(_status);
+        }
+    }
+
+    private async void DeviceAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row })
+            return;
+
+        if (_configuration.Config.Role == DeviceRole.Server)
+        {
+            if (_connections.IsBlocked(row.DeviceId))
+                _connections.ReconnectClient(row.DeviceId);
+            else
+                _connections.DisconnectClient(row.DeviceId);
+        }
+        else if (row.Address is not null)
+        {
+            ServerAddressBox.Text = row.Address;
+            await _connections.ConnectAsync(row.Address);
+        }
+
+        Render(_connections.Status);
+    }
+
+    private async void Unpair_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row })
+            return;
+
+        var answer = MessageBox.Show(this,
+            $"Unpair {row.Name}? It can't connect again until you pair it again (with a new code on both computers).",
+            "Unpair", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+            return;
+
+        await _connections.UnpairAsync(row.DeviceId);
+        _capture.Refresh();
+        Render(_connections.Status);
     }
 
     private async void Role_Checked(object sender, RoutedEventArgs e)
@@ -147,42 +256,19 @@ public partial class MainWindow : Window
         try
         {
             _capture.Stop();
+            await _discovery.StopAsync();
             await _connections.StopAsync();
             _configuration.Update(c => c.Role = role);
             if (role == DeviceRole.Server)
                 _capture.Start(); // clients never install hooks
             _connections.Start();
+            _discovery.Start();
         }
         finally
         {
             ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = true;
             Render(_connections.Status);
         }
-    }
-
-    private void ClientEdge_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_initializing || ClientEdgeCombo.SelectedItem is not EdgeChoice choice || choice.Edge == _configuration.Config.ClientEdge)
-            return;
-
-        _configuration.Update(c => c.ClientEdge = choice.Edge);
-        _capture.Refresh();
-        RenderEdgeHint(choice.Edge);
-    }
-
-    private void RenderEdgeHint(ScreenEdge edge)
-    {
-        var (side, back) = edge switch
-        {
-            ScreenEdge.Left => ("left", "right"),
-            ScreenEdge.Right => ("right", "left"),
-            ScreenEdge.Top => ("top", "bottom"),
-            _ => ("bottom", "top"),
-        };
-        var config = _configuration.Config;
-        EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
-            $"Push the mouse against the {side} edge of this screen for {config.SwitchDelayMs} ms to move to the other computer, " +
-            $"and against its {back} edge to come back. Corners and dragging never switch.");
     }
 
     private void ShowNotice(string message)
@@ -251,5 +337,11 @@ public partial class MainWindow : Window
 /// <summary>A row in the server's address list. Public so WPF data binding can read it.</summary>
 public sealed record AddressRow(string Text, string InterfaceName);
 
-/// <summary>A choice in the "The other computer is" list.</summary>
-public sealed record EdgeChoice(ScreenEdge Edge, string Text);
+/// <summary>A row in the device list. Public so WPF data binding can read it.</summary>
+public sealed record DeviceRow(
+    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address)
+{
+    public Visibility ActionVisibility => ActionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility UnpairVisibility => CanUnpair ? Visibility.Visible : Visibility.Collapsed;
+}
