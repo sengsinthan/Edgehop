@@ -16,6 +16,8 @@ public enum LeaveReason : uint
     SessionLocked = 4,
     Stopped = 5,
     Edge = 6,
+    Paused = 7,
+    Suspended = 8,
 }
 
 /// <summary>
@@ -36,6 +38,7 @@ public sealed unsafe class InputCapture : IDisposable
     private const uint WM_APP_REFRESH = WM_APP + 5; // reload layout, settings, monitors
     private const uint WM_APP_EDGE = WM_APP + 6;    // cross the edge found by the hook (_switchEdge → _switchTarget)
     private const uint WM_APP_CHECK = WM_APP + 7;   // a client disconnected: leave it if it was the target
+    private const uint WM_APP_PAUSE = WM_APP + 8;   // wParam: 0 resume, 1 pause, 2 toggle (hotkey)
 
     private const int ModLeftCtrl = 1 << 0;
     private const int ModRightCtrl = 1 << 1;
@@ -58,6 +61,7 @@ public sealed unsafe class InputCapture : IDisposable
     private nint _mouseHook;
     private nint _keyboardHook;
     private volatile bool _remote;
+    private volatile bool _paused;      // switching paused (this session; survives role changes)
     private Guid _target;               // the client in control while _remote
     private volatile string? _targetName;
     private VirtualCursor? _cursor;     // on _target, in its pixels
@@ -101,9 +105,15 @@ public sealed unsafe class InputCapture : IDisposable
     /// <summary>Raised on the hook thread with a short message for the user (refused switch, emergency, ...).</summary>
     public event Action<string>? Notice;
 
+    /// <summary>Raised on the hook thread when switching is paused (true) or resumed (false).</summary>
+    public event Action<bool>? PausedChanged;
+
     public bool IsRunning => _thread is not null;
 
     public bool IsRemote => _remote;
+
+    /// <summary>Switching is paused: the mouse and keyboard stay on this computer (Ctrl+Alt+Shift+S toggles).</summary>
+    public bool IsPaused => _paused;
 
     /// <summary>The name of the client in control, while <see cref="IsRemote"/>.</summary>
     public string? RemoteName => _targetName;
@@ -165,6 +175,13 @@ public sealed unsafe class InputCapture : IDisposable
             PostThreadMessageW(_threadId, WM_APP_REFRESH, 0, 0);
     }
 
+    /// <summary>Pauses or resumes switching; pausing returns control here. Safe from any thread.</summary>
+    public void SetPaused(bool paused)
+    {
+        if (_threadId != 0)
+            PostThreadMessageW(_threadId, WM_APP_PAUSE, paused ? 1u : 0u, 0);
+    }
+
     /// <summary>A client disconnected: if it had control, control returns here. Safe from any thread.</summary>
     public void OnClientDisconnected()
     {
@@ -222,6 +239,9 @@ public sealed unsafe class InputCapture : IDisposable
                     case WM_APP_LEAVE:
                         LeaveRemote((LeaveReason)msg.wParam);
                         continue;
+                    case WM_APP_PAUSE:
+                        ApplyPause(msg.wParam == 2 ? !_paused : msg.wParam == 1);
+                        continue;
                     case WM_APP_FAULT:
                         Log.Error("Error in input hook callback", Interlocked.Exchange(ref _fault, null));
                         continue;
@@ -268,6 +288,9 @@ public sealed unsafe class InputCapture : IDisposable
     /// <summary>Crosses the edge the hook detected: to the next client, or back to this computer.</summary>
     private void CrossEdge()
     {
+        if (_paused)
+            return; // paused after the hook found the edge
+
         if (_switchTarget == _selfId)
         {
             LeaveRemote(LeaveReason.Edge);
@@ -284,9 +307,32 @@ public sealed unsafe class InputCapture : IDisposable
         MoveControlTo(_switchTarget, screens, x, y, "edge");
     }
 
+    private void ApplyPause(bool paused)
+    {
+        if (paused == _paused)
+            return;
+
+        _paused = paused;
+        _dwell.Reset();
+        if (paused)
+            LeaveRemote(LeaveReason.Paused);
+
+        Log.Info(paused ? "Switching paused." : "Switching resumed.");
+        PausedChanged?.Invoke(paused);
+        Notice?.Invoke(paused
+            ? "Switching paused: the mouse and keyboard stay here. Ctrl+Alt+Shift+S resumes."
+            : "Switching resumed.");
+    }
+
     /// <summary>Hotkey: control goes to the next reachable client (by name), entering at the centre of its primary monitor.</summary>
     private void SwitchToNextClient()
     {
+        if (_paused)
+        {
+            Notify("Switching is paused. Press Ctrl+Alt+Shift+S to resume.");
+            return;
+        }
+
         var clients = _connections.GetReachableClients();
         if (clients.Count == 0)
         {
@@ -407,6 +453,9 @@ public sealed unsafe class InputCapture : IDisposable
             case LeaveReason.SessionLocked:
                 Notify("Session locked: control returned to this computer.");
                 break;
+            case LeaveReason.Suspended:
+                Notify("Going to sleep: control returned to this computer.");
+                break;
         }
     }
 
@@ -508,7 +557,7 @@ public sealed unsafe class InputCapture : IDisposable
     }
 
     /// <summary>
-    /// Hotkeys first (Ctrl+Alt+Shift+→ to the client, +← back, +Esc emergency return; always
+    /// Hotkeys first (Ctrl+Alt+Shift+→ to the next client, +← back, +S pause, +Esc emergency return; always
     /// suppressed), then every other key goes where <see cref="KeyRouter"/> says.
     /// </summary>
     private bool OnKey(uint message, KBDLLHOOKSTRUCT* info)
@@ -529,7 +578,7 @@ public sealed unsafe class InputCapture : IDisposable
             return true;
         }
 
-        if (down && vk is VK_ESCAPE or VK_LEFT or VK_RIGHT && HotkeyModifiersHeld())
+        if (down && vk is VK_ESCAPE or VK_LEFT or VK_RIGHT or VK_S && HotkeyModifiersHeld())
         {
             HandleHotkey(vk);
             return true;
@@ -556,6 +605,7 @@ public sealed unsafe class InputCapture : IDisposable
         {
             VK_RIGHT => PostThreadMessageW(_threadId, WM_APP_NEXT, 0, 0),
             VK_LEFT => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Hotkey, 0),
+            VK_S => PostThreadMessageW(_threadId, WM_APP_PAUSE, 2, 0),
             _ => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Emergency, 0),
         };
         _suppressKeyUp = vk;
@@ -610,9 +660,9 @@ public sealed unsafe class InputCapture : IDisposable
     /// </summary>
     private bool OnLocalMove(MSLLHOOKSTRUCT* info)
     {
-        if (_localButtons != 0)
+        if (_localButtons != 0 || _paused)
         {
-            _dwell.Reset(); // no switching while dragging
+            _dwell.Reset(); // no switching while dragging or paused
             return false;
         }
 

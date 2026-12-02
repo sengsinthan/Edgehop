@@ -66,6 +66,7 @@ internal static unsafe partial class NativeMethods
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LEFT = 0x25;
     public const int VK_RIGHT = 0x27;
+    public const int VK_S = 0x53;
     public const int VK_LWIN = 0x5B;
     public const int VK_RWIN = 0x5C;
     public const int VK_LSHIFT = 0xA0;
