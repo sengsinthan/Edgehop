@@ -45,7 +45,7 @@ public partial class App : Application
         _certificate = CertificateStore.LoadOrCreate(AppPaths.DataDirectory, config.DisplayName);
         _connections = new ConnectionManager(configuration, _certificate);
         _injector = new InputInjector();
-        _capture = new InputCapture(_connections);
+        _capture = new InputCapture(_connections, configuration);
 
         // Client: inject what the server sends; never leave buttons held when the link drops.
         // Server: take control back when the link drops or the session locks.
@@ -87,7 +87,11 @@ public partial class App : Application
         _capture?.ForceLocal(LeaveReason.Disconnected);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => _connections?.SendScreenInfo();
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _connections?.SendScreenInfo(); // client: the server maps onto the new monitors
+        _capture?.Refresh();            // server: new switch edges
+    }
 
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {

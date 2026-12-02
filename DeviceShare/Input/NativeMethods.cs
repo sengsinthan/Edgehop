@@ -206,6 +206,10 @@ internal static unsafe partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool PostThreadMessageW(uint idThread, uint msg, nuint wParam, nint lParam);
 
+    /// <summary>Milliseconds since boot (wraps); the same clock as hook event timestamps.</summary>
+    [LibraryImport("kernel32.dll")]
+    public static partial uint GetTickCount();
+
     [LibraryImport("kernel32.dll")]
     public static partial uint GetCurrentThreadId();
 
