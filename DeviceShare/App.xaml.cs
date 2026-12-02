@@ -1,6 +1,8 @@
 ﻿using System.Windows;
 using System.Windows.Threading;
 using DeviceShare.Config;
+using DeviceShare.Input;
+using Microsoft.Win32;
 using DeviceShare.Logging;
 using DeviceShare.Network;
 using DeviceShare.Security;
@@ -14,6 +16,8 @@ public partial class App : Application
     private Mutex? _singleInstanceMutex;
     private CertificateStore? _certificate;
     private ConnectionManager? _connections;
+    private InputInjector? _injector;
+    private InputCapture? _capture;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -40,9 +44,21 @@ public partial class App : Application
 
         _certificate = CertificateStore.LoadOrCreate(AppPaths.DataDirectory, config.DisplayName);
         _connections = new ConnectionManager(configuration, _certificate);
+        _injector = new InputInjector();
+        _capture = new InputCapture(_connections);
 
-        MainWindow = new MainWindow(configuration, _certificate, _connections);
+        // Client: inject what the server sends; never leave buttons held when the link drops.
+        // Server: take control back when the link drops or the session locks.
+        _connections.InputReceived += _injector.Handle;
+        _connections.PeerDisconnected += OnPeerDisconnected;
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+
+        MainWindow = new MainWindow(configuration, _certificate, _connections, _capture);
         MainWindow.Show();
+
+        if (config.Role == DeviceRole.Server)
+            _capture.Start();
         _connections.Start();
     }
 
@@ -51,14 +67,32 @@ public partial class App : Application
         if (_singleInstanceMutex is not null)
         {
             Log.Info("DeviceShare exiting");
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _capture?.Stop();
             if (_connections is not null && !Task.Run(_connections.StopAsync).Wait(TimeSpan.FromSeconds(3)))
                 Log.Warn("Network shutdown timed out.");
+            _injector?.ReleaseAll();
             _certificate?.Dispose();
             _singleInstanceMutex.ReleaseMutex();
             _singleInstanceMutex.Dispose();
         }
 
         base.OnExit(e);
+    }
+
+    private void OnPeerDisconnected()
+    {
+        _injector?.ReleaseAll();
+        _capture?.ForceLocal(LeaveReason.Disconnected);
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => _connections?.SendScreenInfo();
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+            _capture?.ForceLocal(LeaveReason.SessionLocked);
     }
 
     private void RegisterExceptionHandlers()

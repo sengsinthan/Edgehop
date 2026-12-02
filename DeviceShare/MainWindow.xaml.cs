@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeviceShare.Config;
+using DeviceShare.Input;
 using DeviceShare.Network;
 using DeviceShare.Security;
 
@@ -20,17 +21,20 @@ public partial class MainWindow : Window
 
     private readonly ConfigurationManager _configuration;
     private readonly ConnectionManager _connections;
+    private readonly InputCapture _capture;
     private readonly DispatcherTimer _clock;
     private readonly bool _initializing;
     private ConnectionStatus _status;
+    private DateTime _noticeUntilUtc;
 
-    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections)
+    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture)
     {
         _initializing = true;
         InitializeComponent();
 
         _configuration = configuration;
         _connections = connections;
+        _capture = capture;
         var config = configuration.Config;
 
         NameText.Text = config.DisplayName;
@@ -51,6 +55,8 @@ public partial class MainWindow : Window
 
         _status = connections.Status;
         connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
+        capture.ModeChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
+        capture.Notice += message => Dispatcher.InvokeAsync(() => ShowNotice(message));
 
         // Refreshes countdowns (reconnect, pairing window).
         _clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Render(_status), Dispatcher);
@@ -95,6 +101,11 @@ public partial class MainWindow : Window
             PairingWindowText.Text = "";
         }
 
+        // Server: where the mouse is, and short-lived notices.
+        RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
+        RemoteModeText.Text = $"The mouse is on {status.PeerName ?? "the other computer"}.";
+        NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
+
         // Client.
         DisconnectButton.IsEnabled = status.State != ConnectionState.Disconnected;
 
@@ -122,8 +133,11 @@ public partial class MainWindow : Window
         ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = false;
         try
         {
+            _capture.Stop();
             await _connections.StopAsync();
             _configuration.Update(c => c.Role = role);
+            if (role == DeviceRole.Server)
+                _capture.Start(); // clients never install hooks
             _connections.Start();
         }
         finally
@@ -131,6 +145,13 @@ public partial class MainWindow : Window
             ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = true;
             Render(_connections.Status);
         }
+    }
+
+    private void ShowNotice(string message)
+    {
+        NoticeText.Text = message;
+        _noticeUntilUtc = DateTime.UtcNow.AddSeconds(5);
+        Render(_status);
     }
 
     private void PairButton_Click(object sender, RoutedEventArgs e) => _connections.OpenPairingWindow();

@@ -127,6 +127,19 @@
                             <Button x:Name="PairButton" Content="Pair new device" Click="PairButton_Click" Margin="0,0,12,0" />
                             <TextBlock x:Name="PairingWindowText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
                         </StackPanel>
+
+                        <!-- Phase 2: hotkey switching (edge switching arrives in Phase 4) -->
+                        <Border Background="#F6F8FA" CornerRadius="4" Padding="12,10" Margin="0,14,0,0">
+                            <StackPanel>
+                                <TextBlock x:Name="RemoteModeText" FontWeight="SemiBold" Foreground="#0969DA" Margin="0,0,0,6" Visibility="Collapsed" />
+                                <TextBlock Style="{StaticResource Muted}">
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse to the other computer" /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back" /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+Esc" /><Run Text="  emergency: always returns control here" />
+                                </TextBlock>
+                                <TextBlock x:Name="NoticeText" Style="{StaticResource Muted}" Foreground="#9A6700" Margin="0,6,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <StackPanel x:Name="ClientPanel" Margin="0,14,0,0">
