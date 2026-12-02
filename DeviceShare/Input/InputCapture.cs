@@ -29,14 +29,13 @@ public enum LeaveReason : uint
 /// </summary>
 public sealed unsafe class InputCapture : IDisposable
 {
-    private const uint WM_APP_ENTER = WM_APP + 1;
-    private const uint WM_APP_LEAVE = WM_APP + 2;
+    private const uint WM_APP_NEXT = WM_APP + 1;    // hotkey: to the next client
+    private const uint WM_APP_LEAVE = WM_APP + 2;   // back to this computer (wParam: LeaveReason)
     private const uint WM_APP_FAULT = WM_APP + 3;
     private const uint WM_APP_MASK = WM_APP + 4;
-    private const uint WM_APP_REFRESH = WM_APP + 5;
-
-    private const nuint EnterByHotkey = 0;
-    private const nuint EnterByEdge = 1;
+    private const uint WM_APP_REFRESH = WM_APP + 5; // reload layout, settings, monitors
+    private const uint WM_APP_EDGE = WM_APP + 6;    // cross the edge found by the hook (_switchEdge → _switchTarget)
+    private const uint WM_APP_CHECK = WM_APP + 7;   // a client disconnected: leave it if it was the target
 
     private const int ModLeftCtrl = 1 << 0;
     private const int ModRightCtrl = 1 << 1;
@@ -59,7 +58,9 @@ public sealed unsafe class InputCapture : IDisposable
     private nint _mouseHook;
     private nint _keyboardHook;
     private volatile bool _remote;
-    private VirtualCursor? _cursor;
+    private Guid _target;               // the client in control while _remote
+    private volatile string? _targetName;
+    private VirtualCursor? _cursor;     // on _target, in its pixels
     private POINT _park;
     private POINT _savedLocal;
     private int _remoteButtons;
@@ -69,13 +70,17 @@ public sealed unsafe class InputCapture : IDisposable
     private readonly KeyRouter _router = new();
     private Exception? _fault;
 
-    // Edge switching (hook thread). Settings and monitors are copied in by LoadSettings.
+    // Edge switching (hook thread). Layout, settings and monitors are copied in by LoadSettings.
+    private Guid _selfId;
+    private LayoutLink[] _links = [];
     private ScreenRect[] _localMonitors = [];
-    private ScreenRect[] _clientMonitors = [];
-    private ScreenEdge _clientEdge = ScreenEdge.Right;
-    private ScreenEdge _returnEdge = ScreenEdge.Left;
+    private ScreenRect[] _targetMonitors = [];
     private int _cornerSize;
     private readonly EdgeDwell _dwell = new(AppConfig.DefaultSwitchDelayMs);
+    private readonly Func<Guid, bool> _isReachable; // cached: no allocation per mouse event
+    private ScreenEdge _pushEdge;
+    private ScreenEdge _switchEdge;
+    private Guid _switchTarget;
     private POINT _edgePoint;
 
     // After a switch moves the cursor, the next move event may have been computed from the old
@@ -87,9 +92,10 @@ public sealed unsafe class InputCapture : IDisposable
     {
         _connections = connections;
         _configuration = configuration;
+        _isReachable = id => id == _selfId || _connections.IsClientReachable(id);
     }
 
-    /// <summary>Raised on the hook thread (outside callbacks) when control moves to the client (true) or back (false).</summary>
+    /// <summary>Raised on the hook thread (outside callbacks) when control moves to a client (true) or back (false).</summary>
     public event Action<bool>? ModeChanged;
 
     /// <summary>Raised on the hook thread with a short message for the user (refused switch, emergency, ...).</summary>
@@ -98,6 +104,9 @@ public sealed unsafe class InputCapture : IDisposable
     public bool IsRunning => _thread is not null;
 
     public bool IsRemote => _remote;
+
+    /// <summary>The name of the client in control, while <see cref="IsRemote"/>.</summary>
+    public string? RemoteName => _targetName;
 
     /// <summary>Installs the hooks on a new thread. Idempotent.</summary>
     public void Start()
@@ -149,11 +158,18 @@ public sealed unsafe class InputCapture : IDisposable
             PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)reason, 0);
     }
 
-    /// <summary>Re-reads the edge settings and this computer's monitors. Safe from any thread.</summary>
+    /// <summary>Re-reads the layout, the edge settings and this computer's monitors. Safe from any thread.</summary>
     public void Refresh()
     {
         if (_threadId != 0)
             PostThreadMessageW(_threadId, WM_APP_REFRESH, 0, 0);
+    }
+
+    /// <summary>A client disconnected: if it had control, control returns here. Safe from any thread.</summary>
+    public void OnClientDisconnected()
+    {
+        if (_threadId != 0)
+            PostThreadMessageW(_threadId, WM_APP_CHECK, 0, 0);
     }
 
     private void Run(ManualResetEventSlim ready, ref bool installed)
@@ -190,11 +206,18 @@ public sealed unsafe class InputCapture : IDisposable
             {
                 switch (msg.message)
                 {
-                    case WM_APP_ENTER:
-                        EnterRemote(fromEdge: msg.wParam == EnterByEdge);
+                    case WM_APP_NEXT:
+                        SwitchToNextClient();
+                        continue;
+                    case WM_APP_EDGE:
+                        CrossEdge();
+                        continue;
+                    case WM_APP_CHECK:
+                        LeaveIfTargetGone();
                         continue;
                     case WM_APP_REFRESH:
                         LoadSettings();
+                        LeaveIfTargetGone();
                         continue;
                     case WM_APP_LEAVE:
                         LeaveRemote((LeaveReason)msg.wParam);
@@ -232,59 +255,104 @@ public sealed unsafe class InputCapture : IDisposable
     private void LoadSettings()
     {
         var config = _configuration.Config;
-        _clientEdge = config.ClientEdge;
-        _returnEdge = ScreenManager.Opposite(config.ClientEdge);
+        _selfId = config.DeviceId;
+        _links = [.. config.Layout];
         _cornerSize = config.CornerSize;
         _dwell.DelayMs = config.SwitchDelayMs;
         _dwell.Reset();
         _localMonitors = [.. ScreenManager.GetMonitors()];
-        Log.Info($"Edge switching: client on the {_clientEdge}, delay {config.SwitchDelayMs} ms, corners {_cornerSize} px, " +
+        Log.Info($"Edge switching: {_links.Length / 2} layout connections, delay {config.SwitchDelayMs} ms, corners {_cornerSize} px, " +
                  $"monitors {string.Join(", ", _localMonitors)}.");
     }
 
-    private void EnterRemote(bool fromEdge)
+    /// <summary>Crosses the edge the hook detected: to the next client, or back to this computer.</summary>
+    private void CrossEdge()
     {
-        if (_remote)
+        if (_switchTarget == _selfId)
+        {
+            LeaveRemote(LeaveReason.Edge);
+            return;
+        }
+
+        if (_connections.GetClientScreens(_switchTarget) is not { } screens || (_remote && _switchTarget == _target))
             return;
 
-        var screens = _connections.ActivePeerScreens;
-        if (screens is null || screens.Count == 0)
+        // The matching spot on the facing edge of the next computer.
+        var (x, y) = _remote
+            ? ScreenManager.MapAcrossEdge(_targetMonitors, screens, _switchEdge, _cursor!.X, _cursor.Y, inset: 0)
+            : ScreenManager.MapAcrossEdge(_localMonitors, screens, _switchEdge, _edgePoint.X, _edgePoint.Y, inset: 0);
+        MoveControlTo(_switchTarget, screens, x, y, "edge");
+    }
+
+    /// <summary>Hotkey: control goes to the next reachable client (by name), entering at the centre of its primary monitor.</summary>
+    private void SwitchToNextClient()
+    {
+        var clients = _connections.GetReachableClients();
+        if (clients.Count == 0)
         {
             Notify("No client connected.");
             return;
         }
 
-        if (IsKeyDown(VK_LBUTTON) || IsKeyDown(VK_RBUTTON) || IsKeyDown(VK_MBUTTON) || IsKeyDown(VK_XBUTTON1) || IsKeyDown(VK_XBUTTON2))
+        var current = _remote ? clients.ToList().IndexOf(_target) : -1;
+        var next = clients[(current + 1) % clients.Count];
+        if (_remote && next == _target)
+            return;
+
+        if (_connections.GetClientScreens(next) is { } screens)
+            MoveControlTo(next, screens, screens[0].Center.X, screens[0].Center.Y, "hotkey");
+    }
+
+    /// <summary>Moves control to a client, from this computer or from another client.</summary>
+    private void MoveControlTo(Guid target, ScreenRect[] screens, int x, int y, string how)
+    {
+        var buttonsHeld = _remote
+            ? _remoteButtons != 0
+            : IsKeyDown(VK_LBUTTON) || IsKeyDown(VK_RBUTTON) || IsKeyDown(VK_MBUTTON) || IsKeyDown(VK_XBUTTON1) || IsKeyDown(VK_XBUTTON2);
+        if (buttonsHeld)
         {
             Notify("Release the mouse buttons first.");
             return;
         }
 
-        // From an edge: the matching spot on the client's facing edge. By hotkey: the centre of its primary monitor.
-        ScreenRect[] client = [.. screens];
-        var (x, y) = fromEdge
-            ? ScreenManager.MapAcrossEdge(_localMonitors, client, _clientEdge, _edgePoint.X, _edgePoint.Y, inset: 0)
-            : client[0].Center;
-        var cursor = new VirtualCursor(client, x, y);
-        if (!_connections.TrySendInput(new EnterMessage(cursor.X, cursor.Y)))
+        var cursor = new VirtualCursor(screens, x, y);
+        if (!_connections.TrySendInput(target, new EnterMessage(cursor.X, cursor.Y)))
         {
-            Notify("The client is not ready.");
+            Notify($"{_connections.GetClientName(target) ?? "The client"} is not ready.");
             return;
         }
 
-        GetCursorPos(out _savedLocal);
-        var (parkX, parkY) = ScreenManager.GetPrimaryScreen().Center;
-        _park = new POINT { X = parkX, Y = parkY };
-        SetCursorPos(parkX, parkY);
+        if (_remote)
+        {
+            // From another client: it releases everything on Leave; drop those keys' releases here.
+            _connections.TrySendInput(_target, new LeaveMessage());
+            _router.OnLeave();
+        }
+        else
+        {
+            GetCursorPos(out _savedLocal);
+            var (parkX, parkY) = ScreenManager.GetPrimaryScreen().Center;
+            _park = new POINT { X = parkX, Y = parkY };
+            SetCursorPos(parkX, parkY);
+            StartStaleGuard();
+        }
 
+        _target = target;
+        _targetName = _connections.GetClientName(target);
+        _targetMonitors = screens;
         _cursor = cursor;
-        _clientMonitors = client;
         _remoteButtons = 0;
         _remote = true;
-        StartStaleGuard();
+        _dwell.Reset();
 
-        Log.Info($"Control moved to {_connections.ActivePeerName} at {cursor.X},{cursor.Y} ({(fromEdge ? "edge" : "hotkey")}).");
+        Log.Info($"Control moved to {_targetName} at {cursor.X},{cursor.Y} ({how}).");
         ModeChanged?.Invoke(true);
+    }
+
+    private void LeaveIfTargetGone()
+    {
+        if (_remote && !_connections.IsClientReachable(_target))
+            LeaveRemote(LeaveReason.Disconnected);
     }
 
     private void StartStaleGuard()
@@ -309,15 +377,17 @@ public sealed unsafe class InputCapture : IDisposable
         // Through the edge: the matching spot on this computer's edge (one pixel inside, so it
         // isn't already pushing back). Otherwise: where the cursor was before control left.
         var (x, y) = reason == LeaveReason.Edge
-            ? ScreenManager.MapAcrossEdge(_clientMonitors, _localMonitors, _returnEdge, _cursor!.X, _cursor.Y, inset: 1)
+            ? ScreenManager.MapAcrossEdge(_targetMonitors, _localMonitors, _switchEdge, _cursor!.X, _cursor.Y, inset: 1)
             : (_savedLocal.X, _savedLocal.Y);
 
         _remote = false;
         _router.OnLeave(); // the client releases everything on Leave/disconnect; drop those keys' releases here
         if (reason != LeaveReason.Disconnected)
-            _connections.TrySendInput(new LeaveMessage());
+            _connections.TrySendInput(_target, new LeaveMessage());
 
         SetCursorPos(x, y);
+        _target = Guid.Empty;
+        _targetName = null;
         _cursor = null;
         _remoteButtons = 0;
         _localButtons = 0;
@@ -411,7 +481,7 @@ public sealed unsafe class InputCapture : IDisposable
             }
 
             _remoteButtons = down ? _remoteButtons | bit : _remoteButtons & ~bit;
-            _connections.TrySendInput(new MouseButtonMessage(button, down));
+            _connections.TrySendInput(_target, new MouseButtonMessage(button, down));
             return true;
         }
 
@@ -425,11 +495,11 @@ public sealed unsafe class InputCapture : IDisposable
                 return true;
 
             case WM_MOUSEWHEEL:
-                _connections.TrySendInput(new MouseWheelMessage(WheelDelta(info->mouseData), false));
+                _connections.TrySendInput(_target, new MouseWheelMessage(WheelDelta(info->mouseData), false));
                 return true;
 
             case WM_MOUSEHWHEEL:
-                _connections.TrySendInput(new MouseWheelMessage(WheelDelta(info->mouseData), true));
+                _connections.TrySendInput(_target, new MouseWheelMessage(WheelDelta(info->mouseData), true));
                 return true;
 
             default:
@@ -473,7 +543,7 @@ public sealed unsafe class InputCapture : IDisposable
         // the client's own layout adds its fake LCtrl if it has AltGr.
         if (target == KeyTarget.Remote && (info->scanCode & 0x200) == 0)
         {
-            _connections.TrySendInput(new KeyMessage(
+            _connections.TrySendInput(_target, new KeyMessage(
                 (ushort)vk, (ushort)(info->scanCode & 0xFF), Up: !down, Extended: (info->flags & LLKHF_EXTENDED) != 0));
         }
 
@@ -484,7 +554,7 @@ public sealed unsafe class InputCapture : IDisposable
     {
         _ = vk switch
         {
-            VK_RIGHT => PostThreadMessageW(_threadId, WM_APP_ENTER, 0, 0),
+            VK_RIGHT => PostThreadMessageW(_threadId, WM_APP_NEXT, 0, 0),
             VK_LEFT => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Hotkey, 0),
             _ => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Emergency, 0),
         };
@@ -495,8 +565,8 @@ public sealed unsafe class InputCapture : IDisposable
         // Tap the mask key there: on the client via the connection, or here via the message loop.
         if (_remote)
         {
-            _connections.TrySendInput(new KeyMessage(VK_MASK, 0, Up: false, Extended: false));
-            _connections.TrySendInput(new KeyMessage(VK_MASK, 0, Up: true, Extended: false));
+            _connections.TrySendInput(_target, new KeyMessage(VK_MASK, 0, Up: false, Extended: false));
+            _connections.TrySendInput(_target, new KeyMessage(VK_MASK, 0, Up: true, Extended: false));
         }
         else
         {
@@ -534,31 +604,33 @@ public sealed unsafe class InputCapture : IDisposable
     }
 
     /// <summary>
-    /// Local mode: watches for a push against the client's edge. pt is the requested position,
-    /// which lies past the screen while the user pushes against its edge (the cursor itself stays
-    /// on the last pixel). Returns true to suppress the event (the one that triggers the switch).
+    /// Local mode: watches for a push against an edge that leads to a reachable client. pt is the
+    /// requested position, which lies past the screen while the user pushes against its edge (the
+    /// cursor itself stays on the last pixel). Returns true to suppress the triggering event.
     /// </summary>
     private bool OnLocalMove(MSLLHOOKSTRUCT* info)
     {
-        if (_localButtons != 0 || _connections.ActivePeerScreens is null)
+        if (_localButtons != 0)
         {
-            _dwell.Reset(); // no switching while dragging, or with no client to switch to
+            _dwell.Reset(); // no switching while dragging
             return false;
         }
 
-        var contact = ScreenManager.GetEdgeContact(_localMonitors, _clientEdge, info->pt.X, info->pt.Y, _cornerSize);
-        if (!_dwell.Update(contact, info->time))
+        var contact = ScreenLayout.FindEdge(_links, _selfId, _localMonitors, info->pt.X, info->pt.Y, _cornerSize, _isReachable,
+            out var edge, out var neighbor);
+        if (!DwellOn(contact, edge, info->time))
             return false;
 
         var (x, y) = ScreenManager.Clamp(_localMonitors, info->pt.X, info->pt.Y);
         _edgePoint = new POINT { X = x, Y = y };
-        PostThreadMessageW(_threadId, WM_APP_ENTER, EnterByEdge, 0);
+        RequestEdgeCrossing(edge, neighbor);
         return true;
     }
 
     /// <summary>
     /// Remote mode: the cursor stays parked; pt is where it would have gone (after pointer
-    /// acceleration). The delta drives the virtual cursor, which also detects the return edge.
+    /// acceleration). The delta drives the virtual cursor, whose requested position is routed
+    /// through the layout: to another client or back to this computer.
     /// </summary>
     private void OnRemoteMove(MSLLHOOKSTRUCT* info)
     {
@@ -570,13 +642,37 @@ public sealed unsafe class InputCapture : IDisposable
         var cursor = _cursor!;
         var (requestedX, requestedY) = (cursor.X + dx, cursor.Y + dy);
         if (cursor.Move(dx, dy))
-            _connections.TrySendInput(new MouseMoveMessage(cursor.X, cursor.Y));
+            _connections.TrySendInput(_target, new MouseMoveMessage(cursor.X, cursor.Y));
 
-        var contact = _remoteButtons != 0
-            ? EdgeContact.None
-            : ScreenManager.GetEdgeContact(_clientMonitors, _returnEdge, requestedX, requestedY, _cornerSize);
-        if (_dwell.Update(contact, info->time))
-            PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Edge, 0);
+        if (_remoteButtons != 0)
+        {
+            _dwell.Reset();
+            return;
+        }
+
+        var contact = ScreenLayout.FindEdge(_links, _target, _targetMonitors, requestedX, requestedY, _cornerSize, _isReachable,
+            out var edge, out var neighbor);
+        if (DwellOn(contact, edge, info->time))
+            RequestEdgeCrossing(edge, neighbor);
+    }
+
+    /// <summary>The dwell timer, restarted when the push moves to a different edge.</summary>
+    private bool DwellOn(EdgeContact contact, ScreenEdge edge, uint time)
+    {
+        if (contact != EdgeContact.None && edge != _pushEdge)
+        {
+            _dwell.Reset();
+            _pushEdge = edge;
+        }
+
+        return _dwell.Update(contact, time);
+    }
+
+    private void RequestEdgeCrossing(ScreenEdge edge, Guid neighbor)
+    {
+        _switchEdge = edge;
+        _switchTarget = neighbor;
+        PostThreadMessageW(_threadId, WM_APP_EDGE, 0, 0);
     }
 
     private static bool TryGetButton(uint message, uint mouseData, out MouseButton button, out bool down)

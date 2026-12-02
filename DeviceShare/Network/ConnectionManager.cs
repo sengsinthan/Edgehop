@@ -11,11 +11,14 @@ using DeviceShare.Security;
 namespace DeviceShare.Network;
 
 /// <summary>
-/// Owns the network side for the configured role. Server: listens and admits one paired client.
-/// Client: connects to a server and reconnects with backoff. Publishes <see cref="ConnectionStatus"/>.
+/// Owns the network side for the configured role. Server: listens and admits paired clients
+/// (several at once, one pairing at a time). Client: connects to a server and reconnects with
+/// backoff. Publishes <see cref="ConnectionStatus"/>.
 /// </summary>
 public sealed class ConnectionManager : IAsyncDisposable
 {
+    public const int MaxClients = 8;
+
     private static readonly TimeSpan PairingWindow = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan[] ReconnectDelays =
@@ -27,7 +30,18 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     private CancellationTokenSource? _runCts;
     private Task _run = Task.CompletedTask;
+
+    // Client: the connection to the server.
     private PeerConnection? _active;
+    private Guid _serverDeviceId;
+
+    // Server: every admitted connection, a snapshot of the Ready ones for the hook thread
+    // (replaced, never mutated, so it can be read without a lock), and the clients the user
+    // disconnected (refused until reconnected; this session only).
+    private readonly List<PeerConnection> _peers = [];
+    private PeerConnection[] _ready = [];
+    private readonly HashSet<Guid> _blocked = [];
+
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _message;
     private DateTime? _retryAtUtc;
@@ -49,15 +63,11 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// <summary>Client: an input message from the server (raised on the connection's read thread, in order).</summary>
     public event Action<Message>? InputReceived;
 
-    /// <summary>A connection that had reached Ready has closed (release held input, return control).</summary>
-    public event Action? PeerDisconnected;
+    /// <summary>A connection that had reached Ready has closed (release held input, return control). Carries the peer's device ID.</summary>
+    public event Action<Guid>? PeerDisconnected;
 
-    /// <summary>Server: the connected client's monitors, once it has reported them.</summary>
-    public IReadOnlyList<ScreenRect>? ActivePeerScreens =>
-        Volatile.Read(ref _active) is { State: PeerState.Ready } peer ? peer.PeerScreens : null;
-
-    public string? ActivePeerName =>
-        Volatile.Read(ref _active) is { State: PeerState.Ready } peer ? peer.PeerName : null;
+    /// <summary>Server: a client is Ready (and placed in the layout if it wasn't). Carries its device ID.</summary>
+    public event Action<Guid>? PeerReady;
 
     public ConnectionStatus Status
     {
@@ -125,6 +135,8 @@ public sealed class ConnectionManager : IAsyncDisposable
         catch (OperationCanceledException) { }
 
         cts.Dispose();
+        lock (_sync)
+            _blocked.Clear();
         SetState(ConnectionState.Disconnected, null);
     }
 
@@ -139,8 +151,96 @@ public sealed class ConnectionManager : IAsyncDisposable
         Publish();
     }
 
-    /// <summary>Server: queue an input message for the connected client. Non-blocking; called from the hook thread.</summary>
-    public bool TrySendInput(Message message) => Volatile.Read(ref _active)?.TrySend(message) ?? false;
+    // ---- Server: clients, for the hook thread (lock-free, allocation-free) ----
+
+    /// <summary>Server: queues an input message for a connected client. Non-blocking; called from the hook thread.</summary>
+    public bool TrySendInput(Guid deviceId, Message message) => FindReady(deviceId)?.TrySend(message) ?? false;
+
+    /// <summary>Server: a connected client's monitors, once it has reported them. Do not modify.</summary>
+    public ScreenRect[]? GetClientScreens(Guid deviceId) => FindReady(deviceId)?.PeerScreens;
+
+    /// <summary>Server: the client is connected and has reported its monitors, so control can move there.</summary>
+    public bool IsClientReachable(Guid deviceId) => FindReady(deviceId)?.PeerScreens is not null;
+
+    public string? GetClientName(Guid deviceId) => FindReady(deviceId)?.PeerName;
+
+    /// <summary>Server: the reachable clients, by name (for the hotkey that cycles through them).</summary>
+    public IReadOnlyList<Guid> GetReachableClients() =>
+        Volatile.Read(ref _ready).Where(p => p.PeerScreens is not null).OrderBy(p => p.PeerName, StringComparer.CurrentCultureIgnoreCase)
+            .Select(p => p.PeerDeviceId).ToList();
+
+    private PeerConnection? FindReady(Guid deviceId)
+    {
+        foreach (var peer in Volatile.Read(ref _ready))
+        {
+            if (peer.PeerDeviceId == deviceId && peer.State == PeerState.Ready)
+                return peer;
+        }
+
+        return null;
+    }
+
+    // ---- Device management ----
+
+    /// <summary>Server: drops a client and refuses it until <see cref="ReconnectClient"/> (it keeps retrying).</summary>
+    public void DisconnectClient(Guid deviceId)
+    {
+        List<PeerConnection> peers;
+        lock (_sync)
+        {
+            _blocked.Add(deviceId);
+            peers = _peers.Where(p => p.PeerDeviceId == deviceId).ToList();
+        }
+
+        foreach (var peer in peers)
+            peer.Close($"{peer.PeerName} disconnected by the user.", RejectReason.Disconnected);
+        Log.Info($"Disconnected client {deviceId}.");
+        Publish();
+    }
+
+    /// <summary>Server: lets a disconnected client back in; it reconnects on its next retry (within 10 s).</summary>
+    public void ReconnectClient(Guid deviceId)
+    {
+        lock (_sync)
+            _blocked.Remove(deviceId);
+        Log.Info($"Allowed client {deviceId} to reconnect.");
+        Publish();
+    }
+
+    public bool IsBlocked(Guid deviceId)
+    {
+        lock (_sync)
+            return _blocked.Contains(deviceId);
+    }
+
+    /// <summary>
+    /// Forgets a paired device (removes its pin) and drops its connection. Server: the client is
+    /// refused as not paired. Client: stops connecting to that server.
+    /// </summary>
+    public async Task UnpairAsync(Guid deviceId)
+    {
+        _configuration.RemovePairedDevice(deviceId);
+
+        if (_configuration.Config.Role == DeviceRole.Server)
+        {
+            List<PeerConnection> peers;
+            lock (_sync)
+            {
+                _blocked.Remove(deviceId);
+                peers = _peers.Where(p => p.PeerDeviceId == deviceId).ToList();
+            }
+
+            foreach (var peer in peers)
+                peer.Close($"{peer.PeerName} was unpaired.", RejectReason.NotPaired, fatal: true);
+        }
+        else if (_serverDeviceId == deviceId)
+        {
+            await StopAsync();
+            _configuration.Update(c => c.LastServerAddress = null);
+        }
+
+        Publish();
+    }
 
     /// <summary>Client: report this computer's monitors to the server (on connect and on display changes).</summary>
     public void SendScreenInfo()
@@ -153,9 +253,15 @@ public sealed class ConnectionManager : IAsyncDisposable
         Log.Info($"Sent screens: {string.Join(", ", monitors)}");
     }
 
-    public void ConfirmPairing() => Volatile.Read(ref _active)?.ConfirmPairing();
+    public void ConfirmPairing() => PairingPeer()?.ConfirmPairing();
 
-    public void CancelPairing() => Volatile.Read(ref _active)?.CancelPairing();
+    public void CancelPairing() => PairingPeer()?.CancelPairing();
+
+    private PeerConnection? PairingPeer()
+    {
+        lock (_sync)
+            return _configuration.Config.Role == DeviceRole.Server ? _peers.Find(p => p.State == PeerState.Pairing) : _active;
+    }
 
     /// <summary>Private IPv4 ranges and loopback. Everything else is refused (LAN only).</summary>
     public static bool IsLanAddress(IPAddress address)
@@ -222,25 +328,33 @@ public sealed class ConnectionManager : IAsyncDisposable
     internal bool IsPinned(string fingerprint) => _configuration.FindPairedDevice(fingerprint) is not null;
 
     /// <summary>
-    /// Server: called once a client's Hello is validated. One client at a time; a new connection
-    /// from the same device (e.g. reconnecting before the old one timed out) replaces the old one.
+    /// Server: called once a client's Hello is validated. A new connection from the same device
+    /// (e.g. reconnecting before the old one timed out) replaces the old one. Refuses a device the
+    /// user disconnected, a second pairing while one is in progress, and more than
+    /// <see cref="MaxClients"/> clients.
     /// </summary>
-    internal RejectReason? Admit(PeerConnection peer)
+    internal RejectReason? Admit(PeerConnection peer, bool needsPairing)
     {
-        PeerConnection? replaced = null;
+        List<PeerConnection> replaced;
         lock (_sync)
         {
-            if (_active is { } current && current != peer && current.State != PeerState.Closed)
-            {
-                if (current.PeerFingerprint != peer.PeerFingerprint)
-                    return RejectReason.Busy;
-                replaced = current;
-            }
+            if (_blocked.Contains(peer.PeerDeviceId))
+                return RejectReason.Disconnected;
 
-            _active = peer;
+            var others = _peers.Where(p => p != peer && p.State != PeerState.Closed).ToList();
+            replaced = others.Where(p => p.PeerFingerprint == peer.PeerFingerprint || p.PeerDeviceId == peer.PeerDeviceId).ToList();
+            others.RemoveAll(replaced.Contains);
+
+            if (needsPairing && others.Any(p => p.State == PeerState.Pairing))
+                return RejectReason.Busy;
+            if (others.Count >= MaxClients)
+                return RejectReason.Busy;
+
+            _peers.Add(peer);
         }
 
-        replaced?.Close("Replaced by a new connection from the same computer.");
+        foreach (var old in replaced)
+            old.Close("Replaced by a new connection from the same computer.");
         Publish();
         return null;
     }
@@ -280,7 +394,28 @@ public sealed class ConnectionManager : IAsyncDisposable
                 config.LastServerAddress = clientAddress;
         });
 
-        SendScreenInfo();
+        if (_configuration.Config.Role == DeviceRole.Server)
+        {
+            UpdateReadySnapshot();
+            if (_configuration.PlaceInLayout(peer.PeerDeviceId))
+                Log.Info($"Placed {peer.PeerName} in the layout.");
+            PeerReady?.Invoke(peer.PeerDeviceId);
+        }
+        else
+        {
+            _serverDeviceId = peer.PeerDeviceId;
+            SendScreenInfo();
+        }
+    }
+
+    /// <summary>Server: a client reported its monitors; remember the size for the layout editor.</summary>
+    internal void OnScreensReceived(PeerConnection peer)
+    {
+        if (peer.PeerScreens is not { Length: > 0 } screens)
+            return;
+
+        var bounds = ScreenManager.GetBounds(screens);
+        _configuration.UpdateScreenSize(peer.PeerFingerprint, bounds.Width, bounds.Height);
     }
 
     internal void OnInputReceived(Message message) => InputReceived?.Invoke(message);
@@ -424,15 +559,27 @@ public sealed class ConnectionManager : IAsyncDisposable
             {
                 if (_active == peer)
                     _active = null;
+                _peers.Remove(peer);
             }
 
+            UpdateReadySnapshot();
             if (peer.WasReady)
-                PeerDisconnected?.Invoke();
+                PeerDisconnected?.Invoke(peer.PeerDeviceId);
             Publish();
         }
     }
 
-    private void OnPeerChanged(PeerConnection peer) => Publish();
+    private void OnPeerChanged(PeerConnection peer)
+    {
+        UpdateReadySnapshot(); // before publishing, so "Connected" means input can be sent
+        Publish();
+    }
+
+    private void UpdateReadySnapshot()
+    {
+        lock (_sync)
+            Volatile.Write(ref _ready, _peers.Where(p => p.State == PeerState.Ready).ToArray());
+    }
 
     private static async Task<IPAddress> ResolveAsync(string host, CancellationToken ct)
     {
@@ -501,20 +648,29 @@ public sealed class ConnectionManager : IAsyncDisposable
         var role = _configuration.Config.Role;
         DateTime? window = role == DeviceRole.Server && _pairingWindowUntilUtc > DateTime.UtcNow ? _pairingWindowUntilUtc : null;
 
-        return _active switch
+        var candidates = role == DeviceRole.Server ? _peers : (_active is { } a ? [a] : []);
+        var ready = candidates.Where(p => p.State == PeerState.Ready).ToList();
+        var peers = ready.Select(p => new PeerStatus(p.PeerDeviceId, p.PeerName, p.RemoteEndPoint.Address.ToString(), p.LatencyMs)).ToList();
+
+        if (candidates.Find(p => p.State == PeerState.Pairing) is { } pairing)
         {
-            { State: PeerState.Pairing } peer => new ConnectionStatus(role, ConnectionState.Pairing,
-                PeerName: peer.PeerName,
+            return new ConnectionStatus(role, ConnectionState.Pairing,
+                PeerName: pairing.PeerName,
                 PairingWindowUntilUtc: window,
-                PairingCode: peer.PairingCode,
-                PairingConfirmedLocally: peer.PairingConfirmedLocally),
+                PairingCode: pairing.PairingCode,
+                PairingConfirmedLocally: pairing.PairingConfirmedLocally,
+                Peers: peers);
+        }
 
-            { State: PeerState.Ready } peer => new ConnectionStatus(role, ConnectionState.Connected,
-                PeerName: peer.PeerName,
-                LatencyMs: peer.LatencyMs,
-                PairingWindowUntilUtc: window),
+        if (ready.Count > 0)
+        {
+            return new ConnectionStatus(role, ConnectionState.Connected,
+                PeerName: string.Join(", ", ready.Select(p => p.PeerName)),
+                LatencyMs: ready.Count == 1 ? ready[0].LatencyMs : null,
+                PairingWindowUntilUtc: window,
+                Peers: peers);
+        }
 
-            _ => new ConnectionStatus(role, _state, _message, RetryAtUtc: _retryAtUtc, PairingWindowUntilUtc: window),
-        };
+        return new ConnectionStatus(role, _state, _message, RetryAtUtc: _retryAtUtc, PairingWindowUntilUtc: window, Peers: peers);
     }
 }

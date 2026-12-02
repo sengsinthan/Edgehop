@@ -164,12 +164,18 @@ public sealed partial class ConfigurationManager
         return removed;
     }
 
-    /// <summary>Server: puts a client that isn't in the layout yet on the first free side. Returns whether the layout changed.</summary>
+    /// <summary>
+    /// Server: puts a paired client that isn't in the layout yet on the first free side. Returns
+    /// whether the layout changed. (A device unpaired meanwhile stays out.)
+    /// </summary>
     public bool PlaceInLayout(Guid deviceId)
     {
         var changed = false;
         Update(config =>
         {
+            if (!config.PairedDevices.Exists(d => d.DeviceId == deviceId))
+                return;
+
             var placed = ScreenLayout.PlaceNew(config.Layout, config.DeviceId, deviceId);
             changed = placed.Count != config.Layout.Count;
             config.Layout = placed;

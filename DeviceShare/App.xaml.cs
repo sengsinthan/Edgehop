@@ -51,6 +51,7 @@ public partial class App : Application
         // Server: take control back when the link drops or the session locks.
         _connections.InputReceived += _injector.Handle;
         _connections.PeerDisconnected += OnPeerDisconnected;
+        _connections.PeerReady += _ => _capture?.Refresh(); // a new client may have been placed in the layout
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
 
@@ -81,10 +82,10 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    private void OnPeerDisconnected()
+    private void OnPeerDisconnected(Guid deviceId)
     {
         _injector?.ReleaseAll();
-        _capture?.ForceLocal(LeaveReason.Disconnected);
+        _capture?.OnClientDisconnected(); // returns control here if that client had it
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)

@@ -16,6 +16,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
 
     private readonly TempDirectory _serverDir = new();
     private readonly TempDirectory _clientDir = new();
+    private readonly TempDirectory _secondClientDir = new();
     private readonly List<Node> _nodes = [];
     private readonly int _port = GetFreePort();
 
@@ -29,6 +30,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
             await node.DisposeAsync();
         _serverDir.Dispose();
         _clientDir.Dispose();
+        _secondClientDir.Dispose();
     }
 
     [Fact]
@@ -136,8 +138,9 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         var (server, client) = await PairAndConnectAsync();
 
         // The client reports its monitors as soon as it's connected.
-        await WaitFor(server, _ => server.Connections.ActivePeerScreens is not null);
-        Assert.Equal(Screens.ScreenManager.GetMonitors()[0], server.Connections.ActivePeerScreens![0]);
+        var clientId = client.Configuration.Config.DeviceId;
+        await WaitFor(server, _ => server.Connections.GetClientScreens(clientId) is not null);
+        Assert.Equal(Screens.ScreenManager.GetMonitors()[0], server.Connections.GetClientScreens(clientId)![0]);
 
         var received = new List<Message>();
         var gotLeave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,7 +165,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
             new LeaveMessage(),
         ];
         foreach (var message in sent)
-            Assert.True(server.Connections.TrySendInput(message));
+            Assert.True(server.Connections.TrySendInput(clientId, message));
 
         await gotLeave.Task.WaitAsync(WaitTimeout);
         lock (received)
@@ -173,6 +176,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
     public async Task ConsecutiveMouseMoves_AreCoalesced_LatestPositionWins()
     {
         var (server, client) = await PairAndConnectAsync();
+        var clientId = client.Configuration.Config.DeviceId;
 
         var moves = new List<MouseMoveMessage>();
         var gotLeave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,8 +190,8 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         };
 
         for (var i = 1; i <= 2000; i++)
-            server.Connections.TrySendInput(new MouseMoveMessage(i, i));
-        server.Connections.TrySendInput(new LeaveMessage());
+            server.Connections.TrySendInput(clientId, new MouseMoveMessage(i, i));
+        server.Connections.TrySendInput(clientId, new LeaveMessage());
 
         await gotLeave.Task.WaitAsync(WaitTimeout);
         lock (moves)
@@ -203,11 +207,123 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
     {
         var (server, client) = await PairAndConnectAsync();
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.Connections.PeerDisconnected += () => disconnected.TrySetResult();
+        client.Connections.PeerDisconnected += _ => disconnected.TrySetResult();
 
         await server.Connections.StopAsync();
 
         await disconnected.Task.WaitAsync(WaitTimeout);
+    }
+
+    // ---- Several clients (Phase 5) ----
+
+    [Fact]
+    public async Task TwoClients_ConnectAtOnce_EachGetsItsOwnInput_AndIsPlacedInTheLayout()
+    {
+        var (server, first) = await PairAndConnectAsync();
+        var second = await PairAnotherClientAsync(server, _secondClientDir, "second");
+        var firstId = first.Configuration.Config.DeviceId;
+        var secondId = second.Configuration.Config.DeviceId;
+
+        await WaitFor(server, s => s.ConnectedPeers.Count == 2);
+        await WaitFor(server, _ => server.Connections.IsClientReachable(firstId) && server.Connections.IsClientReachable(secondId));
+
+        var firstGot = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGot = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.Connections.InputReceived += m => firstGot.TrySetResult(m);
+        second.Connections.InputReceived += m => secondGot.TrySetResult(m);
+
+        Assert.True(server.Connections.TrySendInput(firstId, new EnterMessage(1, 1)));
+        Assert.True(server.Connections.TrySendInput(secondId, new EnterMessage(2, 2)));
+
+        Assert.Equal(new EnterMessage(1, 1), await firstGot.Task.WaitAsync(WaitTimeout));
+        Assert.Equal(new EnterMessage(2, 2), await secondGot.Task.WaitAsync(WaitTimeout));
+
+        // Placed on the first free sides of the server: right, then left.
+        var layout = server.Configuration.Config.Layout.ToArray();
+        var serverId = server.Configuration.Config.DeviceId;
+        Assert.Equal(firstId, Screens.ScreenLayout.Neighbor(layout, serverId, Screens.ScreenEdge.Right));
+        Assert.Equal(secondId, Screens.ScreenLayout.Neighbor(layout, serverId, Screens.ScreenEdge.Left));
+        Assert.Equal([firstId, secondId], server.Connections.GetReachableClients().OrderBy(id => id == firstId ? 0 : 1));
+    }
+
+    [Fact]
+    public async Task DisconnectedClient_KeepsRetrying_UntilReconnected()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var clientId = client.Configuration.Config.DeviceId;
+        var lost = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Connections.PeerDisconnected += id => lost.TrySetResult(id);
+
+        server.Connections.DisconnectClient(clientId);
+
+        Assert.Equal(clientId, await lost.Task.WaitAsync(WaitTimeout));
+        var status = await WaitFor(client, s => s is { State: ConnectionState.Reconnecting, Message: not null } && s.Message.Contains("disconnected"));
+        Assert.Contains("server disconnected this computer", status.Message);
+        Assert.True(server.Connections.IsBlocked(clientId));
+
+        server.Connections.ReconnectClient(clientId);
+
+        await WaitFor(client, s => s.State == ConnectionState.Connected);
+        Assert.False(server.Connections.IsBlocked(clientId));
+    }
+
+    [Fact]
+    public async Task UnpairedClient_IsDroppedAndRefused()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var clientId = client.Configuration.Config.DeviceId;
+
+        await server.Connections.UnpairAsync(clientId);
+
+        var status = await WaitFor(client, s => s is { State: ConnectionState.Disconnected, Message: not null });
+        Assert.Contains("Not paired", status.Message);
+        Assert.Empty(server.Configuration.Config.PairedDevices);
+        Assert.Empty(server.Configuration.Config.Layout);
+    }
+
+    [Fact]
+    public async Task ClientUnpairsServer_StopsConnecting()
+    {
+        var (server, client) = await PairAndConnectAsync();
+
+        await client.Connections.UnpairAsync(server.Configuration.Config.DeviceId);
+
+        Assert.Equal(ConnectionState.Disconnected, client.Connections.Status.State);
+        Assert.Empty(client.Configuration.Config.PairedDevices);
+        Assert.Null(client.Configuration.Config.LastServerAddress);
+        await WaitFor(server, s => s.ConnectedPeers.Count == 0);
+    }
+
+    [Fact]
+    public async Task SecondPairing_WhileOneIsInProgress_IsBusy()
+    {
+        var server = StartNode(_serverDir, DeviceRole.Server);
+        await WaitFor(server, s => s.State == ConnectionState.Listening);
+        server.Connections.OpenPairingWindow();
+
+        var first = StartNode(_clientDir, DeviceRole.Client);
+        await first.Connections.ConnectAsync(ServerAddress);
+        await WaitFor(server, s => s.State == ConnectionState.Pairing);
+
+        var second = StartNode(_secondClientDir, DeviceRole.Client, name: "second");
+        await second.Connections.ConnectAsync(ServerAddress);
+
+        var status = await WaitFor(second, s => s is { State: ConnectionState.Reconnecting, Message: not null });
+        Assert.Contains("busy", status.Message);
+        Assert.Equal("client", server.Connections.Status.PeerName); // the first pairing goes on
+    }
+
+    private async Task<Node> PairAnotherClientAsync(Node server, TempDirectory dir, string name)
+    {
+        server.Connections.OpenPairingWindow();
+        var client = StartNode(dir, DeviceRole.Client, name: name);
+        await client.Connections.ConnectAsync(ServerAddress);
+        await WaitFor(server, s => s.State == ConnectionState.Pairing && s.PeerName == name);
+        await WaitFor(client, s => s.State == ConnectionState.Pairing);
+        server.Connections.ConfirmPairing();
+        client.Connections.ConfirmPairing();
+        await WaitFor(client, s => s.State == ConnectionState.Connected);
+        return client;
     }
 
     private async Task<(Node Server, Node Client)> PairAndConnectAsync()
@@ -228,7 +344,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         return (server, client);
     }
 
-    private Node StartNode(TempDirectory dir, DeviceRole role, bool start = false)
+    private Node StartNode(TempDirectory dir, DeviceRole role, bool start = false, string? name = null)
     {
         var configuration = new ConfigurationManager(dir.Path);
         configuration.Load();
@@ -236,7 +352,7 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         {
             c.Role = role;
             c.Port = _port;
-            c.DisplayName = role == DeviceRole.Server ? "server" : "client";
+            c.DisplayName = name ?? (role == DeviceRole.Server ? "server" : "client");
         });
 
         var certificate = CertificateStore.LoadOrCreate(dir.Path, configuration.Config.DisplayName);

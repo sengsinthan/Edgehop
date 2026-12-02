@@ -76,8 +76,8 @@ public sealed class PeerConnection
 
     public string? PairingCode { get; private set; }
 
-    /// <summary>Server only: the client's monitors from its latest ScreenInfo.</summary>
-    public IReadOnlyList<ScreenRect>? PeerScreens { get; private set; }
+    /// <summary>Server only: the client's monitors from its latest ScreenInfo (replaced, never modified).</summary>
+    public ScreenRect[]? PeerScreens { get; private set; }
 
     public bool PairingConfirmedLocally
     {
@@ -329,15 +329,18 @@ public sealed class PeerConnection
 
         if (_isServer)
         {
-            if (_owner.Admit(this) is { } busy)
-            {
-                Close($"Rejected {PeerName}: already connected to another computer.", busy);
-                return;
-            }
-
             if (!bothPinned && !_owner.IsPairingWindowOpen)
             {
                 Close($"Rejected unpaired device {PeerName} (pairing not open).", RejectReason.NotPaired);
+                return;
+            }
+
+            if (_owner.Admit(this, needsPairing: !bothPinned) is { } refused)
+            {
+                Close(refused == RejectReason.Disconnected
+                        ? $"Rejected {PeerName}: disconnected by the user."
+                        : $"Rejected {PeerName}: busy (pairing another computer, or {ConnectionManager.MaxClients} already connected).",
+                    refused);
                 return;
             }
 
@@ -436,8 +439,9 @@ public sealed class PeerConnection
                     return;
 
                 case ScreenInfoMessage screens when _isServer && _state == PeerState.Ready:
-                    PeerScreens = screens.Monitors;
+                    PeerScreens = [.. screens.Monitors];
                     Log.Info($"{PeerName} screens: {string.Join(", ", screens.Monitors)}");
+                    _owner.OnScreensReceived(this);
                     Changed?.Invoke(this);
                     break;
 
