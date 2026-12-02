@@ -34,4 +34,16 @@
     <PackageReference Include="MaterialDesignThemes" Version="5.4.0" />
   </ItemGroup>
 
+  <!-- Single-file publish (installer\build.ps1): WPF's two C++/CLI assemblies can't be loaded from inside
+       the bundle (BadImageFormatException on DirectWriteForwarder.dll as the app starts), so they stay
+       next to the exe, like the native DLLs. -->
+  <Target Name="KeepMixedModeAssembliesOutOfBundle" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'DirectWriteForwarder.dll' or '%(Filename)%(Extension)' == 'System.Printing.dll'">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
 </Project>

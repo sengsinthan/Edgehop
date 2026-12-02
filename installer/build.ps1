@@ -52,7 +52,8 @@ if (Test-Path $publish) {
     Remove-Item $publish -Recurse -Force # no stale files from an earlier publish in the installer
 }
 # Single file without self-extraction: the WPF native DLLs sit next to the exe instead of being
-# unpacked to %TEMP% on first start. Inno compresses everything, so no compression in the exe.
+# unpacked to %TEMP% on first start, and so do WPF's two C++/CLI assemblies, which can't load from
+# inside the bundle (see Edgehop.csproj). Inno compresses everything, so no compression in the exe.
 dotnet publish $project -c Release -r win-x64 --self-contained -p:PublishSingleFile=true "-p:Version=$Version" -o $publish -nologo
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit code $LASTEXITCODE)." }
 
