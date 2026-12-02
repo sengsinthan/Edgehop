@@ -27,6 +27,13 @@ public sealed class AppConfig
 
     public List<PairedDevice> PairedDevices { get; set; } = [];
 
+    /// <summary>
+    /// Server only: where the computers sit relative to each other, as links in both directions
+    /// (this computer is <see cref="DeviceId"/>). Edited in the layout editor; a newly connected
+    /// client is placed on the first free side.
+    /// </summary>
+    public List<LayoutLink> Layout { get; set; } = [];
+
     /// <summary>Server only: the side of this computer's screens where the client sits.</summary>
     public ScreenEdge ClientEdge { get; set; } = ScreenEdge.Right;
 
@@ -53,4 +60,9 @@ public sealed record PairedDevice
     public string CertSha256 { get; init; } = "";
 
     public string? LastAddress { get; init; }
+
+    /// <summary>Server only: size in pixels of the client's screens (bounding box) when last seen; 0 if unknown.</summary>
+    public int ScreenWidth { get; init; }
+
+    public int ScreenHeight { get; init; }
 }

@@ -177,4 +177,123 @@ public sealed class ConfigurationManagerTests : IDisposable
         Assert.Equal(Environment.MachineName, manager.Config.DisplayName);
         Assert.Equal(25000, manager.Config.Port);
     }
+
+    // ---- Layout ----
+
+    [Fact]
+    public void Layout_PlaceSaveAndReload()
+    {
+        var manager = LoadedWithClients(out var b, out var c);
+
+        Assert.True(manager.PlaceInLayout(b));
+        Assert.True(manager.PlaceInLayout(c));
+        Assert.False(manager.PlaceInLayout(b)); // already placed
+
+        var reloaded = new ConfigurationManager(_dir.Path);
+        reloaded.Load();
+        var server = reloaded.Config.DeviceId;
+        Assert.Equal(b, Screens.ScreenLayout.Neighbor(reloaded.Config.Layout.ToArray(), server, Screens.ScreenEdge.Right));
+        Assert.Equal(c, Screens.ScreenLayout.Neighbor(reloaded.Config.Layout.ToArray(), server, Screens.ScreenEdge.Left));
+    }
+
+    [Fact]
+    public void SetLayout_RejectsAnInvalidLayout_AndKeepsTheOldOne()
+    {
+        var manager = LoadedWithClients(out var b, out var c);
+        manager.PlaceInLayout(b);
+        var server = manager.Config.DeviceId;
+
+        var error = manager.SetLayout(
+            [new(server, Screens.ScreenEdge.Right, b), new(b, Screens.ScreenEdge.Left, server), new(server, Screens.ScreenEdge.Right, c), new(c, Screens.ScreenEdge.Left, server)],
+            id => id.ToString());
+
+        Assert.NotNull(error);
+        Assert.Equal(2, manager.Config.Layout.Count);
+    }
+
+    [Fact]
+    public void RemovePairedDevice_TakesItOutOfTheLayout()
+    {
+        var manager = LoadedWithClients(out var b, out var c);
+        manager.PlaceInLayout(b);
+        manager.PlaceInLayout(c);
+
+        var removed = manager.RemovePairedDevice(b);
+
+        Assert.Equal(b, removed?.DeviceId);
+        Assert.DoesNotContain(manager.Config.PairedDevices, d => d.DeviceId == b);
+        Assert.DoesNotContain(manager.Config.Layout, l => l.From == b || l.To == b);
+        Assert.Equal(2, manager.Config.Layout.Count); // c stays
+        Assert.Null(manager.RemovePairedDevice(b));
+    }
+
+    [Fact]
+    public void Layout_LinksToUnknownComputers_AreRemovedOnLoad()
+    {
+        var server = Guid.NewGuid();
+        var paired = Guid.NewGuid();
+        var stranger = Guid.NewGuid();
+        File.WriteAllText(_dir.File("config.json"), $$"""
+            {
+              "DeviceId": "{{server}}",
+              "PairedDevices": [ { "DeviceId": "{{paired}}", "Name": "B", "CertSha256": "{{new string('C', 64)}}" } ],
+              "Layout": [
+                { "From": "{{server}}", "Edge": "Right", "To": "{{paired}}" },
+                { "From": "{{paired}}", "Edge": "Left", "To": "{{server}}" },
+                { "From": "{{server}}", "Edge": "Top", "To": "{{stranger}}" },
+                { "From": "{{stranger}}", "Edge": "Bottom", "To": "{{server}}" }
+              ]
+            }
+            """);
+        var manager = new ConfigurationManager(_dir.Path);
+
+        manager.Load();
+
+        Assert.Equal(2, manager.Config.Layout.Count);
+        Assert.DoesNotContain(manager.Config.Layout, l => l.To == stranger || l.From == stranger);
+    }
+
+    [Fact]
+    public void Layout_InvalidOnLoad_IsCleared()
+    {
+        var server = Guid.NewGuid();
+        var paired = Guid.NewGuid();
+        File.WriteAllText(_dir.File("config.json"), $$"""
+            {
+              "DeviceId": "{{server}}",
+              "PairedDevices": [ { "DeviceId": "{{paired}}", "Name": "B", "CertSha256": "{{new string('C', 64)}}" } ],
+              "Layout": [ { "From": "{{server}}", "Edge": "Right", "To": "{{paired}}" } ]
+            }
+            """);
+        var manager = new ConfigurationManager(_dir.Path);
+
+        manager.Load();
+
+        Assert.Empty(manager.Config.Layout); // the reverse link is missing
+    }
+
+    [Fact]
+    public void UpdateScreenSize_IsRemembered()
+    {
+        var manager = LoadedWithClients(out var b, out _);
+        var cert = manager.Config.PairedDevices.First(d => d.DeviceId == b).CertSha256;
+
+        manager.UpdateScreenSize(cert, 2560, 1440);
+
+        var reloaded = new ConfigurationManager(_dir.Path);
+        reloaded.Load();
+        var device = reloaded.Config.PairedDevices.First(d => d.DeviceId == b);
+        Assert.Equal((2560, 1440), (device.ScreenWidth, device.ScreenHeight));
+    }
+
+    private ConfigurationManager LoadedWithClients(out Guid b, out Guid c)
+    {
+        var manager = new ConfigurationManager(_dir.Path);
+        manager.Load();
+        b = Guid.NewGuid();
+        c = Guid.NewGuid();
+        manager.AddOrUpdatePairedDevice(new PairedDevice { DeviceId = b, Name = "B", CertSha256 = new string('B', 64) });
+        manager.AddOrUpdatePairedDevice(new PairedDevice { DeviceId = c, Name = "C", CertSha256 = new string('C', 64) });
+        return manager;
+    }
 }

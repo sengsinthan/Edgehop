@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DeviceShare.Logging;
+using DeviceShare.Screens;
 
 namespace DeviceShare.Config;
 
@@ -83,7 +84,7 @@ public sealed partial class ConfigurationManager
 
             if (!Enum.IsDefined(config.ClientEdge))
             {
-                config.ClientEdge = Screens.ScreenEdge.Right;
+                config.ClientEdge = ScreenEdge.Right;
                 changed = true;
             }
 
@@ -108,6 +109,8 @@ public sealed partial class ConfigurationManager
                 Log.Warn($"Removed {invalid} invalid paired device entries from config.");
                 changed = true;
             }
+
+            changed |= RepairLayout(config);
 
             Config = config;
             if (changed)
@@ -144,6 +147,73 @@ public sealed partial class ConfigurationManager
             d.DeviceId == device.DeviceId || string.Equals(d.CertSha256, device.CertSha256, StringComparison.OrdinalIgnoreCase));
         config.PairedDevices.Add(device);
     });
+
+    /// <summary>Removes a paired device (its pin) and takes it out of the layout. Returns the removed entry.</summary>
+    public PairedDevice? RemovePairedDevice(Guid deviceId)
+    {
+        PairedDevice? removed = null;
+        Update(config =>
+        {
+            removed = config.PairedDevices.Find(d => d.DeviceId == deviceId);
+            config.PairedDevices.RemoveAll(d => d.DeviceId == deviceId);
+            config.Layout = ScreenLayout.RemoveDevice(config.Layout, deviceId);
+        });
+
+        if (removed is not null)
+            Log.Info($"Unpaired {removed.Name} ({deviceId}).");
+        return removed;
+    }
+
+    /// <summary>Server: puts a client that isn't in the layout yet on the first free side. Returns whether the layout changed.</summary>
+    public bool PlaceInLayout(Guid deviceId)
+    {
+        var changed = false;
+        Update(config =>
+        {
+            var placed = ScreenLayout.PlaceNew(config.Layout, config.DeviceId, deviceId);
+            changed = placed.Count != config.Layout.Count;
+            config.Layout = placed;
+        });
+        return changed;
+    }
+
+    /// <summary>Replaces the layout. Returns an error message (and changes nothing) if it isn't valid.</summary>
+    public string? SetLayout(IReadOnlyList<LayoutLink> links, Func<Guid, string> name)
+    {
+        if (ScreenLayout.Validate(links, name) is { } error)
+            return error;
+
+        Update(config => config.Layout = [.. links]);
+        Log.Info($"Layout saved: {links.Count / 2} connections between computers.");
+        return null;
+    }
+
+    /// <summary>Server: remembers a client's screen size for the layout editor (also while it's offline).</summary>
+    public void UpdateScreenSize(string certSha256, int width, int height) => Update(config =>
+    {
+        var index = config.PairedDevices.FindIndex(d => string.Equals(d.CertSha256, certSha256, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
+            config.PairedDevices[index] = config.PairedDevices[index] with { ScreenWidth = width, ScreenHeight = height };
+    });
+
+    /// <summary>Drops links to computers that are no longer paired; clears a layout that doesn't validate.</summary>
+    private static bool RepairLayout(AppConfig config)
+    {
+        config.Layout ??= [];
+        var known = config.PairedDevices.Select(d => d.DeviceId).Append(config.DeviceId).ToHashSet();
+        var removed = config.Layout.RemoveAll(l => !known.Contains(l.From) || !known.Contains(l.To) || !Enum.IsDefined(l.Edge));
+        if (removed > 0)
+            Log.Warn($"Removed {removed} layout links to unknown computers.");
+
+        if (ScreenLayout.Validate(config.Layout, id => id.ToString()) is { } error)
+        {
+            Log.Warn($"Layout in config is invalid ({error}); starting with an empty layout.");
+            config.Layout = [];
+            return true;
+        }
+
+        return removed > 0;
+    }
 
     private static bool IsFingerprint(string? value) => value is not null && FingerprintRegex().IsMatch(value);
 
