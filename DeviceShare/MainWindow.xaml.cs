@@ -1,24 +1,163 @@
-﻿using System.Text;
+﻿using System.Globalization;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
-using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
+using System.Windows.Threading;
+using DeviceShare.Config;
+using DeviceShare.Network;
+using DeviceShare.Security;
 
-namespace DeviceShare
+namespace DeviceShare;
+
+public partial class MainWindow : Window
 {
-    /// <summary>
-    /// Interaction logic for MainWindow.xaml
-    /// </summary>
-    public partial class MainWindow : Window
+    private static readonly Brush Green = Frozen("#1A7F37");
+    private static readonly Brush Amber = Frozen("#BF8700");
+    private static readonly Brush Blue = Frozen("#0969DA");
+    private static readonly Brush Red = Frozen("#CF222E");
+    private static readonly Brush Grey = Frozen("#8C959F");
+
+    private readonly ConfigurationManager _configuration;
+    private readonly ConnectionManager _connections;
+    private readonly DispatcherTimer _clock;
+    private readonly bool _initializing;
+    private ConnectionStatus _status;
+
+    public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections)
     {
-        public MainWindow()
+        _initializing = true;
+        InitializeComponent();
+
+        _configuration = configuration;
+        _connections = connections;
+        var config = configuration.Config;
+
+        NameText.Text = config.DisplayName;
+        DeviceIdText.Text = config.DeviceId.ToString();
+        FingerprintText.Text = certificate.ShortFingerprint;
+        FingerprintText.ToolTip = certificate.Fingerprint;
+        ServerRoleRadio.IsChecked = config.Role == DeviceRole.Server;
+        ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
+        ServerAddressBox.Text = config.LastServerAddress ?? "";
+
+        var addresses = ConnectionManager.GetLocalIPv4Addresses();
+        ListeningText.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Port {config.Port}. This computer's addresses: {(addresses.Count > 0 ? string.Join(", ", addresses) : "none found")}");
+
+        _status = connections.Status;
+        connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
+
+        // Refreshes countdowns (reconnect, pairing window).
+        _clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Render(_status), Dispatcher);
+        Closed += (_, _) => _clock.Stop();
+
+        Render(_status);
+        _initializing = false;
+    }
+
+    private void Render(ConnectionStatus status)
+    {
+        _status = status;
+        var now = DateTime.UtcNow;
+        var isServer = _configuration.Config.Role == DeviceRole.Server;
+
+        ServerPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
+        ClientPanel.Visibility = isServer ? Visibility.Collapsed : Visibility.Visible;
+
+        var (text, color) = status.State switch
         {
-            InitializeComponent();
+            ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", Green),
+            ConnectionState.Pairing => ($"Pairing with {status.PeerName}", Blue),
+            ConnectionState.Listening => ("Waiting for a client to connect", Amber),
+            ConnectionState.Connecting => ("Connecting…", Amber),
+            ConnectionState.Reconnecting => ($"Reconnecting in {SecondsUntil(status.RetryAtUtc, now)} s", Amber),
+            _ => ("Not connected", status.Message is null ? Grey : Red),
+        };
+        StatusText.Text = text;
+        StatusDot.Fill = color;
+        StatusDetailText.Text = status.Message ?? "";
+        StatusDetailText.Visibility = string.IsNullOrEmpty(status.Message) ? Visibility.Collapsed : Visibility.Visible;
+
+        // Server: pairing window countdown.
+        if (status.PairingWindowUntilUtc is { } until && until > now)
+        {
+            PairButton.IsEnabled = false;
+            PairingWindowText.Text = $"Connect from the other computer now ({until - now:m\\:ss} left)";
         }
+        else
+        {
+            PairButton.IsEnabled = true;
+            PairingWindowText.Text = "";
+        }
+
+        // Client.
+        DisconnectButton.IsEnabled = status.State != ConnectionState.Disconnected;
+
+        // Pairing panel.
+        var pairing = status is { State: ConnectionState.Pairing, PairingCode: not null };
+        PairingPanel.Visibility = pairing ? Visibility.Visible : Visibility.Collapsed;
+        if (pairing)
+        {
+            PairingTitle.Text = $"Pair with {status.PeerName}";
+            PairingCodeText.Text = PairingCode.Format(status.PairingCode!);
+            ConfirmPairingButton.IsEnabled = !status.PairingConfirmedLocally;
+            PairingWaitingText.Visibility = status.PairingConfirmedLocally ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private async void Role_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var role = ServerRoleRadio.IsChecked == true ? DeviceRole.Server : DeviceRole.Client;
+        if (role == _configuration.Config.Role)
+            return;
+
+        ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = false;
+        try
+        {
+            await _connections.StopAsync();
+            _configuration.Update(c => c.Role = role);
+            _connections.Start();
+        }
+        finally
+        {
+            ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = true;
+            Render(_connections.Status);
+        }
+    }
+
+    private void PairButton_Click(object sender, RoutedEventArgs e) => _connections.OpenPairingWindow();
+
+    private async void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        ConnectButton.IsEnabled = false;
+        try
+        {
+            await _connections.ConnectAsync(ServerAddressBox.Text);
+        }
+        finally
+        {
+            ConnectButton.IsEnabled = true;
+        }
+    }
+
+    private async void Disconnect_Click(object sender, RoutedEventArgs e) => await _connections.StopAsync();
+
+    private void ConfirmPairing_Click(object sender, RoutedEventArgs e) => _connections.ConfirmPairing();
+
+    private void CancelPairing_Click(object sender, RoutedEventArgs e) => _connections.CancelPairing();
+
+    private static string FormatLatency(double? ms) =>
+        ms is { } value ? string.Create(CultureInfo.InvariantCulture, $" · {value:0.0} ms") : "";
+
+    private static int SecondsUntil(DateTime? utc, DateTime now) =>
+        utc is { } t ? Math.Max(0, (int)Math.Ceiling((t - now).TotalSeconds)) : 0;
+
+    private static SolidColorBrush Frozen(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
     }
 }

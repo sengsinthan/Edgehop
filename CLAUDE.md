@@ -1,0 +1,46 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+DeviceShare: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell, no third-party runtime dependencies.
+
+- `app-spec.md` holds the requirements, and `dev-plan.md` holds the design (architecture, wire protocol, Windows limitations, risks, phased tasks with two-PC test checklists). Read the relevant `dev-plan.md` section before implementing a phase. Keep both documents in sync if a design decision changes.
+- Current state: an empty WPF template. Implementation starts at Phase 0 in `dev-plan.md`.
+
+## Commands
+
+```powershell
+dotnet build DeviceShare.slnx
+dotnet run --project DeviceShare
+dotnet test DeviceShare.slnx                                          # once DeviceShare.Tests exists (Phase 0)
+dotnet test DeviceShare.slnx --filter "FullyQualifiedName~ScreenManagerTests"   # single class
+dotnet test DeviceShare.slnx --filter "FullyQualifiedName~ScreenManagerTests.MethodName"
+```
+
+The solution is `.slnx` (XML). Docs are listed under the `Solution Items` folder there, so add new top-level docs to it.
+
+## Workflow rules (from the spec)
+
+- Work one phase at a time. After each phase: build, fix errors, run tests, write the two-PC test instructions, summarise what was implemented and its limitations, then **stop and wait for confirmation** before the next phase.
+- Keep it an MVP: plain classes, no interfaces/DI/Clean Architecture layers, no extra projects beyond `DeviceShare` and `DeviceShare.Tests`.
+- Unit tests cover pure logic only (protocol encode/decode, edge detection, coordinate mapping, pairing code). No mocking framework.
+
+## Architecture essentials
+
+These are the non-obvious invariants that span several components. Full detail is in `dev-plan.md` §2–4.
+
+- **Star topology.** The server (the machine with the physical devices) runs the low-level hooks and makes *every* switching decision. Clients never install hooks. They only inject input (`SendInput`) and report their monitor rectangles (`ScreenInfo`). The client connects to the server, and the client owns reconnection.
+- **Hook callbacks must never block.** `WH_MOUSE_LL` / `WH_KEYBOARD_LL` run on a dedicated thread with a message loop. The callback reads a volatile mode flag, runs cheap `ScreenManager` math, and `TryWrite`s to a `Channel`. No network, logging, locks or UI work inside it, because Windows silently removes slow hooks. Keep the hook delegate in a static field so it isn't garbage-collected.
+- **Mouse model.** While remote, the server parks its cursor, suppresses events, and computes deltas from `pt - parkPoint`. It maintains a *virtual cursor* in the client's pixel space and sends **absolute** positions. Return-edge detection happens on the server against that virtual cursor. Queued `MouseMove` messages are coalesced (send only the latest).
+- **Keyboard model.** Send VK + scan code + extended flag. The client injects with `KEYEVENTF_SCANCODE` so its own layout applies. A key-up must go to whichever machine received the matching key-down (key routing table), which prevents stuck keys across switches.
+- **Stuck-input safety.** `ReleaseAll` on Leave, disconnect, heartbeat timeout (3 s), session lock, and app exit. No switching while a mouse button is held. Emergency hotkey Ctrl+Alt+Shift+Esc is detected *inside* the keyboard hook (`RegisterHotKey` won't fire while input is suppressed).
+- **Security.** TCP + mutual TLS (`SslStream`) with self-signed device certificates. The TLS layer accepts any certificate, and the SHA-256 fingerprint pin check happens right after the handshake. Until both sides are pinned, only `Hello`/`PairConfirm`/`Reject` are accepted. Any invalid frame closes the connection. Only private source IPs are accepted. Always load the certificate from its PFX file (`X509CertificateLoader`, `UserKeySet`), because SChannel fails with the ephemeral key that `CreateSelfSigned` returns. Don't use `PersistKeySet` either: it leaves a key file in the user profile on every load.
+- **Geometry.** The app is Per-Monitor V2 DPI aware, so all coordinates are physical pixels. A server edge counts as a switch edge only if no local monitor lies beyond it.
+- **Accepted limitations** (don't try to work around them): no injection into elevated windows when not elevated (UIPI), nothing works on the secure desktop / lock screen / Ctrl+Alt+Del, Win+L and Ctrl+Alt+Del always act on the server, and it must never run as a Windows Service.
+
+## Conventions
+
+- Branch off `master` for work. Use conventional-style commit messages (`docs:`, `feat:`, `chore:` …).
+- Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 1. Bump the version in `Hello` on any wire-format change.
