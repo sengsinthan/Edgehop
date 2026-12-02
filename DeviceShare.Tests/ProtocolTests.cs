@@ -13,6 +13,7 @@ public sealed class ProtocolTests
         new HelloMessage(Protocol.Version, Guid.NewGuid(), DeviceRole.Server, false, ""),
         new RejectMessage(RejectReason.NotPaired),
         new RejectMessage(RejectReason.Busy),
+        new RejectMessage(RejectReason.Disconnected),
         new PairConfirmMessage(),
         new PingMessage(long.MaxValue),
         new PongMessage(-1),
@@ -57,11 +58,11 @@ public sealed class ProtocolTests
     [Fact]
     public void Hello_OtherVersion_DecodesVersionOnly()
     {
-        var body = new byte[] { (byte)MessageType.Hello, 0x02, 0x00, 0xFF, 0xFF };
+        var body = new byte[] { (byte)MessageType.Hello, 0x09, 0x00, 0xFF, 0xFF };
 
         var hello = Assert.IsType<HelloMessage>(Protocol.Read(body));
 
-        Assert.Equal(2, hello.Version);
+        Assert.Equal(9, hello.Version);
     }
 
     [Theory]
@@ -81,10 +82,11 @@ public sealed class ProtocolTests
     [InlineData(new byte[] { (byte)MessageType.Ping, 1, 2, 3 })]      // short Ping
     [InlineData(new byte[] { (byte)MessageType.Reject })]              // missing reason
     [InlineData(new byte[] { (byte)MessageType.Reject, 0 })]           // undefined reason
+    [InlineData(new byte[] { (byte)MessageType.Reject, 7 })]           // undefined reason
     [InlineData(new byte[] { (byte)MessageType.Reject, 1, 1 })]        // trailing byte
     [InlineData(new byte[] { (byte)MessageType.PairConfirm, 0 })]      // unexpected payload
     [InlineData(new byte[] { (byte)MessageType.Hello, 1 })]            // truncated version
-    [InlineData(new byte[] { (byte)MessageType.Hello, 1, 0, 1, 2 })]   // truncated v1 Hello
+    [InlineData(new byte[] { (byte)MessageType.Hello, 2, 0, 1, 2 })]   // truncated v2 (current) Hello
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo })]          // missing count
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 0 })]       // zero monitors
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 17 })]      // too many monitors

@@ -43,4 +43,4 @@ These are the non-obvious invariants that span several components. Full detail i
 ## Conventions
 
 - Branch off `master` for work. Use conventional-style commit messages (`docs:`, `feat:`, `chore:` …).
-- Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 1. Bump the version in `Hello` on any wire-format change.
+- Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 2. Bump the version in `Hello` on any wire-format change.

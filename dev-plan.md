@@ -124,12 +124,14 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 - `length` covers type + payload. Max 64 KB for every type except `Clipboard` (1 MB).
 - Encode and decode with `BinaryPrimitives`. Zero-allocation reads into a pooled buffer.
 
-### 3.3 Messages (protocol version 1)
+### 3.3 Messages (protocol version 2)
+
+Version 2 (Phase 5) added `RejectReason.Disconnected` (6): the server user disconnected this client; the client keeps retrying (with backoff) until the server allows it again.
 
 | Type | Name | Direction | Payload | Valid in state |
 |---|---|---|---|---|
 | 0x01 | Hello | both | version u16, deviceId Guid(16), role u8, peerPinned u8, nameLen u8, name UTF-8 (≤ 64 B) | Handshake |
-| 0x02 | Reject | both | reason u8 (Version, NotPaired, Role, PairingCancelled, Busy) then close | any |
+| 0x02 | Reject | both | reason u8 (Version, NotPaired, Role, PairingCancelled, Busy, Disconnected) then close | any |
 | 0x03 | PairConfirm | both | none | Pairing |
 | 0x04 | Ping | both | timestamp i64 | Pairing, Ready |
 | 0x05 | Pong | both | echoed timestamp i64 | Pairing, Ready |

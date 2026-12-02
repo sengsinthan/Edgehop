@@ -399,7 +399,8 @@ public sealed class PeerConnection
             RejectReason.Version => ("The other computer runs an incompatible version. Update both.", true),
             RejectReason.Role => ("Both computers have the same role. Set one as server and one as client.", true),
             RejectReason.PairingCancelled => ("Pairing was cancelled or timed out.", true),
-            RejectReason.Busy => ("The server is connected to another computer.", false),
+            RejectReason.Busy => ("The server is busy (too many computers, or pairing another one). Retrying…", false),
+            RejectReason.Disconnected => ("The server disconnected this computer. It reconnects when the server allows it again.", false),
             _ => ($"Rejected ({reason}).", true),
         };
 

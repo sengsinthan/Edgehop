@@ -37,6 +37,9 @@ public enum RejectReason : byte
     Role = 3,
     PairingCancelled = 4,
     Busy = 5,
+
+    /// <summary>The server user disconnected this computer; the client keeps retrying until reconnected (v2).</summary>
+    Disconnected = 6,
 }
 
 public abstract record Message(MessageType Type);
@@ -89,7 +92,7 @@ public sealed class ProtocolException(string message) : Exception(message);
 /// </summary>
 public static class Protocol
 {
-    public const ushort Version = 1;
+    public const ushort Version = 2; // v2: RejectReason.Disconnected
     public const int HeaderSize = 4;
     public const int MaxFrameLength = 64 * 1024;
     public const int MaxNameBytes = 64;
