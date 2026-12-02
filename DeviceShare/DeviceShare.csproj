@@ -8,11 +8,14 @@
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- LibraryImport P/Invoke and unmanaged hook callbacks. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- WPF's implicit usings omit System.IO (clashes with System.Windows.Shapes.Path). -->
     <Using Include="System.IO" />
+    <InternalsVisibleTo Include="DeviceShare.Tests" />
   </ItemGroup>
 
 </Project>
