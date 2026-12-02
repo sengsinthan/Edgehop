@@ -30,9 +30,14 @@ internal static unsafe partial class NativeMethods
 
     public const uint LLMHF_INJECTED = 0x01;
     public const uint LLMHF_LOWER_IL_INJECTED = 0x02;
+    public const uint LLKHF_EXTENDED = 0x01;
     public const uint LLKHF_INJECTED = 0x10;
 
     public const uint INPUT_MOUSE = 0;
+    public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_SCANCODE = 0x0008;
     public const uint MOUSEEVENTF_MOVE = 0x0001;
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -57,9 +62,24 @@ internal static unsafe partial class NativeMethods
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
+    public const int VK_PAUSE = 0x13;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LEFT = 0x25;
     public const int VK_RIGHT = 0x27;
+    public const int VK_LWIN = 0x5B;
+    public const int VK_RWIN = 0x5C;
+    public const int VK_LSHIFT = 0xA0;
+    public const int VK_RSHIFT = 0xA1;
+    public const int VK_LCONTROL = 0xA2;
+    public const int VK_RCONTROL = 0xA3;
+    public const int VK_LMENU = 0xA4;
+    public const int VK_RMENU = 0xA5;
+
+    /// <summary>
+    /// Unassigned virtual key, tapped while modifiers are held so that releasing them doesn't
+    /// count as "modifier pressed alone" (which opens the Alt menu or switches the input language).
+    /// </summary>
+    public const int VK_MASK = 0xE8;
 
     public const int SM_CXSCREEN = 0;
     public const int SM_CYSCREEN = 1;
