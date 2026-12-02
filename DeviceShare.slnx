@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/Solution Items/">
+    <File Path="CLAUDE.md" />
     <File Path="app-spec.md" />
     <File Path="dev-plan.md" />
   </Folder>
