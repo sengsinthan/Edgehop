@@ -10,7 +10,7 @@ Companion to [app-spec.md](app-spec.md). This document covers the pre-implementa
 
 **MVP scope (Phases 1–4):** one server, one client, client placed on one edge, mouse and keyboard forwarding, edge switching, no stuck keys, emergency hotkey.
 
-**Explicitly deferred:** 3+ computers, discovery, drag-and-drop layout editor (Phase 5), clipboard, tray, autostart, latency UI (Phase 6).
+**Explicitly deferred from the MVP:** 3+ computers, discovery, drag-and-drop layout editor (done in Phase 5), clipboard, tray, autostart, latency UI (Phase 6).
 
 **Explicitly out of scope:** IME/layout translation, file drag-and-drop between computers, secure desktop / lock screen / Ctrl+Alt+Del injection, internet (non-LAN) connections, IPv6 (MVP is IPv4 only).
 
@@ -151,7 +151,8 @@ Version 2 (Phase 5) added `RejectReason.Disconnected` (6): the server user disco
 TCP connect ─► TLS handshake (10 s) ─► client sends Hello ─► server validates (5 s timeout)
                                    │
           version mismatch / role conflict ──► Reject, close
-          server busy with another device ───► Reject(Busy), close   (same device: replaces old connection)
+          blocked by Disconnect ──────────────► Reject(Disconnected), close (client retries)
+          second pairing / over 8 clients ───► Reject(Busy), close   (same device: replaces old connection)
                                    │
           both pinned ────────────────────────► server sends Hello ─► Ready
           otherwise, server in pairing window ► server sends Hello ─► Pairing ─► both PairConfirm ─► pin + save ─► Ready
@@ -204,18 +205,19 @@ DeviceShare/                         WPF app, net11.0-windows
     ConnectionManager.cs             listener/connector, reconnect, connection list
     PeerConnection.cs                one TLS connection: handshake, read/send loops, heartbeat
     Protocol.cs                      message types, encode/decode, validation
-    DeviceDiscovery.cs               (Phase 5)
+    DeviceDiscovery.cs               UDP announce / listen, discovered server list
   Security/
     CertificateStore.cs              self-signed cert, fingerprint, pairing code
   Screens/
-    ScreenManager.cs                 layout, edges, dwell, mapping, virtual cursor
+    ScreenManager.cs                 edges, dwell, mapping, virtual cursor
+    ScreenLayout.cs                  layout links, edge routing, editor geometry (derive, snap, arrange)
     MonitorInfo.cs
   Config/
     ConfigurationManager.cs
     AppConfig.cs                     JSON model
   Logging/
     Log.cs
-  UI/                                pairing dialog, layout editor, settings (added per phase)
+  UI/                                LayoutWindow (screen arrangement editor)
 DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceShare
   ProtocolTests.cs
   ScreenManagerTests.cs
@@ -223,7 +225,7 @@ DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceSh
 ```
 
 **Data locations**
-- Config: `%AppData%\DeviceShare\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress}`, layout links, settings).
+- Config: `%AppData%\DeviceShare\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size).
 - Certificate: `%AppData%\DeviceShare\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
 - Logs: `%LocalAppData%\DeviceShare\logs\yyyyMMdd.log`, 7 days kept.
 
@@ -374,14 +376,16 @@ Two-PC test checklist (the spec §10 MVP):
 ### Phase 5: Device Management
 
 Tasks:
-- [ ] `DeviceDiscovery`: the server announces `{deviceId, name, port}` on UDP 24851 every 2 s (LAN broadcast). Clients list discovered servers.
-- [ ] Multiple clients on the server. The virtual cursor can move between clients directly (B → C).
-- [ ] Layout links between any devices. Validate that there are no conflicting links on the same edge.
-- [ ] Drag-and-drop screen arrangement editor (`Canvas`, rectangles scaled to each device's resolution, snap to edges), which produces the link list.
-- [ ] Device list: available / paired / connected. Pair, unpair (removes the pin), disconnect, reconnect.
-- [ ] Unit tests: layout → links derivation, multi-client edge routing.
+- [x] `DeviceDiscovery`: the server announces `{deviceId, name, port}` on UDP 24851 every 2 s, to each network's directed broadcast address and 255.255.255.255. Datagram: magic `DSHR` (u32 LE), format version 1, device ID (16), port (u16), name length (u8), UTF-8 name. Clients list servers heard in the last 6 s. Discovery only fills in an address: connecting still needs TLS and pairing.
+- [x] Multiple clients on the server, up to 8 (`MaxClients`). One pairing at a time: a second unpaired device gets `Reject(Busy)`. The hook reads a lock-free snapshot of ready connections. The virtual cursor moves between clients directly (B → C); Ctrl+Alt+Shift+→ cycles through the reachable clients.
+- [x] Layout links between any devices, `LayoutLink(From, Edge, To)`, stored in both directions in `config.json`. Validation: one computer per side, links must be symmetric. Invalid or dangling links are repaired on load. A newly paired client is placed automatically on the first free side (the server's sides first, then its neighbours', breadth-first). An offline neighbour is skipped: its edge doesn't switch.
+- [x] Drag-and-drop screen arrangement editor (`UI/LayoutWindow`: rectangles scaled to each computer's resolution, offline clients at their last reported size, snap to the nearest side, a drop onto another screen is undone), which produces the link list. Touching rectangles become links; validation runs live.
+- [x] Device list. Server: paired clients (connected / disconnected by you / offline) with Disconnect/Reconnect and Unpair. Client: discovered and paired servers with Connect and Unpair. Unpair removes the pin and the layout links and closes the connection with `Reject(NotPaired)`. Disconnect is session-only: the server answers the client's retries with `Reject(Disconnected)` (protocol v2), which the client treats as non-fatal, until Reconnect or a server restart.
+- [x] Unit tests: layout → links derivation, validation, placement, snapping, multi-client edge routing, discovery datagrams and expiry, loopback tests with two clients (routing, disconnect/reconnect, unpair on either side, busy pairing).
 
-Two-PC (plus an optional third) checklist: discovery shows the server within 5 s, connect from discovery, arrange A | B with C below B and move A → B → C → B → A, unpair B and confirm B can't connect, restart and confirm the layout and pairings persist.
+Decision: the Phase 4 `ClientEdge` setting is dropped, not migrated. An existing client is placed automatically (to the right) when it next connects; rearrange it in the editor if needed.
+
+Two-PC (plus an optional third) checklist: discovery shows the server within 5 s, connect from discovery, arrange A | B with C below B and move A → B → C → B → A, unpair B and confirm B can't connect, restart and confirm the layout and pairings persist, Disconnect B and confirm it stays out until Reconnect.
 
 ### Phase 6: Additional Features
 

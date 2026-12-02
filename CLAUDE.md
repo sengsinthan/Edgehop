@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 DeviceShare: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell, no third-party runtime dependencies.
 
 - `app-spec.md` holds the requirements, and `dev-plan.md` holds the design (architecture, wire protocol, Windows limitations, risks, phased tasks with two-PC test checklists). Read the relevant `dev-plan.md` section before implementing a phase. Keep both documents in sync if a design decision changes.
-- Current state: Phases 0–4 (the MVP) are implemented; next is Phase 5 in `dev-plan.md`.
+- Current state: Phases 0–5 are implemented (the MVP plus device management: discovery, several clients, layout editor); next is Phase 6 in `dev-plan.md`.
 
 ## Commands
 
