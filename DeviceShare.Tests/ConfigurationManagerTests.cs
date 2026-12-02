@@ -80,6 +80,48 @@ public sealed class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void AddOrUpdatePairedDevice_ReplacesSameDeviceOrCertificate()
+    {
+        var manager = new ConfigurationManager(_dir.Path);
+        manager.Load();
+        var id = Guid.NewGuid();
+        var oldCert = new string('A', 64);
+        var newCert = new string('B', 64);
+
+        manager.AddOrUpdatePairedDevice(new PairedDevice { DeviceId = id, Name = "Old", CertSha256 = oldCert });
+        manager.AddOrUpdatePairedDevice(new PairedDevice { DeviceId = id, Name = "New", CertSha256 = newCert });
+
+        var reloaded = new ConfigurationManager(_dir.Path);
+        reloaded.Load();
+        var device = Assert.Single(reloaded.Config.PairedDevices);
+        Assert.Equal("New", device.Name);
+        Assert.Null(reloaded.FindPairedDevice(oldCert));
+        Assert.NotNull(reloaded.FindPairedDevice(newCert.ToLowerInvariant()));
+    }
+
+    [Fact]
+    public void InvalidPairedDevices_AreRemovedOnLoad()
+    {
+        File.WriteAllText(_dir.File("config.json"), $$"""
+            {
+              "DeviceId": "{{Guid.NewGuid()}}",
+              "Role": "Client",
+              "PairedDevices": [
+                { "DeviceId": "{{Guid.NewGuid()}}", "Name": "ok", "CertSha256": "{{new string('C', 64)}}" },
+                { "DeviceId": "{{Guid.NewGuid()}}", "Name": "bad cert", "CertSha256": "XYZ" },
+                { "DeviceId": "{{Guid.Empty}}", "Name": "no id", "CertSha256": "{{new string('D', 64)}}" }
+              ]
+            }
+            """);
+        var manager = new ConfigurationManager(_dir.Path);
+
+        manager.Load();
+
+        Assert.Equal(DeviceRole.Client, manager.Config.Role);
+        Assert.Equal("ok", Assert.Single(manager.Config.PairedDevices).Name);
+    }
+
+    [Fact]
     public void MissingValues_AreFilledIn()
     {
         File.WriteAllText(_dir.File("config.json"), """{ "Port": 25000 }""");
