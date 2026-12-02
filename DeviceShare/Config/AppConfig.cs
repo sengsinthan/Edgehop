@@ -1,3 +1,5 @@
+using DeviceShare.Screens;
+
 namespace DeviceShare.Config;
 
 /// <summary>Server = has the physical mouse/keyboard and controls others. Client = is controlled.</summary>
@@ -24,6 +26,20 @@ public sealed class AppConfig
     public string? LastServerAddress { get; set; }
 
     public List<PairedDevice> PairedDevices { get; set; } = [];
+
+    /// <summary>Server only: the side of this computer's screens where the client sits.</summary>
+    public ScreenEdge ClientEdge { get; set; } = ScreenEdge.Right;
+
+    /// <summary>How long (ms) the cursor must push against a switch edge before control moves.</summary>
+    public int SwitchDelayMs { get; set; } = DefaultSwitchDelayMs;
+
+    /// <summary>Pixels at each end of a switch edge that never switch (screen corners).</summary>
+    public int CornerSize { get; set; } = DefaultCornerSize;
+
+    public const int DefaultSwitchDelayMs = 150;
+    public const int MaxSwitchDelayMs = 2000;
+    public const int DefaultCornerSize = 10;
+    public const int MaxCornerSize = 500;
 }
 
 /// <summary>A trusted peer. Trust is the pinned certificate fingerprint; the rest is bookkeeping.</summary>

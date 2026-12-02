@@ -81,6 +81,26 @@ public sealed partial class ConfigurationManager
                 changed = true;
             }
 
+            if (!Enum.IsDefined(config.ClientEdge))
+            {
+                config.ClientEdge = Screens.ScreenEdge.Right;
+                changed = true;
+            }
+
+            if (config.SwitchDelayMs is < 0 or > AppConfig.MaxSwitchDelayMs)
+            {
+                Log.Warn($"Invalid switch delay {config.SwitchDelayMs} ms in config, using {AppConfig.DefaultSwitchDelayMs}.");
+                config.SwitchDelayMs = AppConfig.DefaultSwitchDelayMs;
+                changed = true;
+            }
+
+            if (config.CornerSize is < 0 or > AppConfig.MaxCornerSize)
+            {
+                Log.Warn($"Invalid corner size {config.CornerSize} in config, using {AppConfig.DefaultCornerSize}.");
+                config.CornerSize = AppConfig.DefaultCornerSize;
+                changed = true;
+            }
+
             config.PairedDevices ??= [];
             var invalid = config.PairedDevices.RemoveAll(d => d is null || d.DeviceId == Guid.Empty || !IsFingerprint(d.CertSha256));
             if (invalid > 0)
