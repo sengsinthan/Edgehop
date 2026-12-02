@@ -16,98 +16,116 @@ Example:
 - Mouse movement, clicks, scrolling, and keyboard input are forwarded to Computer B.
 - Moving the cursor back across the configured screen boundary returns control to Computer A.
 
-This should feel seamless, with no noticeable delay.
+This should feel seamless, with no noticeable delay. Target: less than 5 ms of added latency on a wired LAN.
+
+**Topology:** star (server/client). The computer with the physical mouse and keyboard is the **server**. All other computers are **clients** that only receive and inject input. Clients never forward input to each other.
 
 ## 2. Technology Stack
 
 Use the following technologies:
 
 **Desktop application**
-- C# / .NET (latest stable LTS)
-- Windows desktop application
-- React + TypeScript for the user interface, if using a web-based desktop shell is justified.
+- C# / .NET 11
+- WPF for the user interface. No web-based shell (no WebView2/React).
 - Keep the desktop application lightweight.
+- Per-Monitor V2 DPI awareness (declared in the app manifest).
+- Runs as a normal user-session desktop application. **Do not implement it as a Windows Service** (services run in Session 0 and cannot hook or inject desktop input).
 
 **Windows Input Integration**
 - Windows Low-Level Keyboard Hook (`WH_KEYBOARD_LL`)
 - Windows Low-Level Mouse Hook (`WH_MOUSE_LL`)
 - Windows `SendInput` API for injecting input events
+- Keyboard events are sent and injected as **scan codes** (`KEYEVENTF_SCANCODE`), so the receiving computer's keyboard layout interprets them.
 - Windows APIs for screen resolution and monitor information.
 
 **Networking**
-- TCP or WebSocket for real-time communication.
+- TCP with length-prefixed binary messages, `NoDelay = true` (Nagle disabled).
 - Use a persistent connection between computers.
+- Handshake includes a protocol version; reject incompatible versions with a clear error.
+- Heartbeat messages for dead-connection detection and latency measurement.
 - Implement automatic reconnection.
-- Support LAN device discovery.
+- Support LAN device discovery (UDP broadcast).
 - Support manual IP address connection.
+- Configurable port (with a sensible default). Document the Windows Firewall prompt/rule.
 
 **Security**
-- Device pairing with a generated authentication token.
-- Encrypt communication using TLS.
-- Never accept input events from untrusted devices.
+- Each device generates a self-signed certificate on first run.
+- Pairing: both computers show a short code (e.g. 6 digits derived from both certificate fingerprints); the user confirms they match.
+- After pairing, each side **pins the peer's certificate thumbprint**. All connections use TLS (`SslStream`) and are rejected unless the peer's certificate matches a pinned thumbprint.
+- Never accept input events from untrusted (unpaired) devices.
 
 ## 3. Architecture
 
-Design the application with clearly separated components:
+Design the application with clearly separated components. These are plain classes, not interfaces, layers, or separate projects:
 
-- InputCapture: Captures physical mouse and keyboard events.
-- InputInjector: Simulates mouse and keyboard events on the remote computer.
-- NetworkManager: Handles network communication.
+- InputCapture: Captures physical mouse and keyboard events (server).
+- InputInjector: Simulates mouse and keyboard events on the receiving computer (client).
+- ConnectionManager: TCP/TLS connections, message framing, heartbeat, and reconnection.
 - DeviceDiscovery: Discovers other computers on the LAN.
-- ScreenManager: Manages screen dimensions and computer positioning.
-- EdgeDetector: Detects when the mouse reaches a configured screen edge.
-- ConnectionManager: Manages device connections and reconnections.
-- ConfigurationManager: Stores application and device settings.
+- ScreenManager: Screen dimensions, the layout of computers, edge detection, and coordinate mapping.
+- ConfigurationManager: Stores application settings, paired devices, and layout (JSON file).
 
 Avoid unnecessary abstractions, excessive design patterns, and over-engineering.
+
+**Hard rules for low-level hooks**
+- Hooks run on a dedicated thread with its own message loop.
+- Hook callbacks must return immediately: no blocking, no network I/O, no locks that can wait. They only enqueue events. Windows silently removes hooks whose callbacks are too slow.
+- Injected events (`LLMHF_INJECTED` / `LLKHF_INJECTED`, plus a marker in `dwExtraInfo`) are ignored by InputCapture to prevent feedback loops.
 
 ## 4. Core Features
 
 ### Phase 1: Basic Connectivity
-- Allow two computers to connect over LAN.
-- Identify each computer by its hostname.
+- Allow two computers to connect over LAN (one server, one client).
+- Identify each computer by a generated device ID (GUID) plus a display name (defaults to hostname).
 - Display connection status.
 - Support manual IP address connection.
-- Establish a persistent connection.
+- Establish a persistent TLS connection with certificate pinning and a minimal pairing flow (confirm code on both sides).
+- Protocol version handshake.
+- Heartbeat and basic automatic reconnection.
 
 ### Phase 2: Mouse Sharing
 - Capture mouse movement.
 - Forward relative mouse movement or appropriately mapped absolute coordinates.
 - Forward left-click, right-click, and middle-click.
 - Forward mouse wheel scrolling.
-- Inject received mouse events on the remote computer.
+- Inject received mouse events on the client.
 - Prevent feedback loops between captured and injected events.
 
 ### Phase 3: Keyboard Sharing
-- Forward keyboard key-down and key-up events.
+- Forward keyboard key-down and key-up events as scan codes.
 - Preserve modifier keys such as Ctrl, Alt, Shift, and Windows.
 - Support common keyboard shortcuts.
-- Handle special keys and different keyboard layouts.
+- Handle special keys (extended keys, e.g. arrows, right Ctrl/Alt, numpad).
 - Ensure all pressed keys are released when a connection disconnects.
+- Out of scope: IME and keyboard-layout translation (the client's layout interprets scan codes).
 
 ### Phase 4: Seamless Screen Switching
 - Detect mouse movement toward configured screen edges.
 - Automatically transfer control to another computer.
-- Support left, right, top, and bottom screen arrangements.
+- Support left, right, top, and bottom screen arrangements. The layout model is a simple list of (device, edge, neighbour) links so it can grow to more computers later.
 - Correctly map cursor coordinates between different screen resolutions.
 - Allow the user to return to the previous computer by moving the cursor across the boundary.
-- Prevent accidental switching.
+- Prevent accidental switching:
+  - The cursor must press against the edge for about 150 ms (configurable) before switching.
+  - Screen corners are dead zones.
+  - No switching while a mouse button is held.
 
 ### Phase 5: Device Management
 - Automatically discover available computers.
 - Display connected and available devices.
+- Support more than two computers (one server, multiple clients).
 - Configure screen positions using a drag-and-drop interface.
-- Allow manual device pairing.
+- Allow manual device pairing and unpairing.
 - Allow disconnecting and reconnecting devices.
 - Remember previously paired devices.
 
 ### Phase 6: Additional Features
-- Clipboard text synchronization.
+- Clipboard text synchronization (opt-in, off by default, because the clipboard often contains passwords).
 - Global hotkey to temporarily disable sharing.
-- Connection quality and latency indicator.
-- Automatic startup with Windows.
+- Connection quality and latency indicator (based on heartbeat round-trip time).
+- Automatic startup with Windows (`HKCU\...\Run` registry key).
 - System tray integration.
-- Automatic reconnection after network interruptions.
+- Robust reconnection after network interruptions (backoff, network-change handling).
 
 ## 5. User Interface
 
@@ -142,19 +160,22 @@ Use a minimal, professional design. Avoid unnecessary animations and complicated
 - Correctly handle mouse and keyboard state synchronization.
 - Prevent stuck keys and stuck mouse buttons.
 - Ensure remote input injection does not trigger input forwarding loops.
-- Support multiple monitors where practical.
-- Handle Windows security restrictions and elevated applications appropriately.
-- Never bypass Windows security mechanisms.
+- Support multiple monitors where practical (use virtual screen bounds; handle non-rectangular monitor arrangements).
+- Never bypass Windows security mechanisms. Known, accepted limitations:
+  - The app runs non-elevated by default, so input cannot be injected into elevated windows (UIPI). Offer an optional "Run as administrator" mode.
+  - Input cannot be injected into the UAC secure desktop, the lock screen, or Ctrl+Alt+Del. This is by design and will not be worked around.
+- Simple rolling file log (for debugging across two machines).
+- Unit tests for pure logic only: coordinate mapping, edge detection, and message encoding/decoding. No mocking framework.
 
 ## 7. Security and Reliability
 
 - Only paired devices can exchange input events.
-- Authenticate connections.
-- Encrypt network communication.
-- Provide an emergency local hotkey to regain control.
+- Authenticate connections (pinned certificate thumbprints).
+- Encrypt network communication (TLS).
+- Provide an emergency local hotkey to regain control: **Ctrl+Alt+Shift+Esc** (configurable). It must be detected inside the low-level keyboard hook, because `RegisterHotKey` does not fire while the hook is suppressing input.
 - Release all injected keys and buttons when a connection is lost.
-- Validate all received network messages.
-- Do not expose the input-sharing service to the public internet by default.
+- Validate all received network messages (length limits, known message types, value ranges).
+- Do not expose the input-sharing service to the public internet by default (LAN only; reject non-private source addresses).
 
 ## 8. Development Instructions
 
@@ -192,6 +213,8 @@ Do not:
 - Overuse interfaces or dependency injection.
 - Build features before the basic input-sharing mechanism works.
 - Assume that sending mouse coordinates alone is sufficient for seamless multi-computer switching.
+- Build a custom PKI or disable certificate validation.
+- Run as a Windows Service.
 
 Keep the code maintainable, modular, and easy to extend.
 
@@ -199,11 +222,12 @@ Keep the code maintainable, modular, and easy to extend.
 
 The first successful MVP should demonstrate:
 
-1. Two Windows computers connected over LAN.
+1. Two Windows computers connected over LAN, paired, using an encrypted connection.
 2. One physical mouse and keyboard controlling both computers.
 3. Moving the mouse to the right edge of Computer A transfers control to Computer B.
 4. Mouse clicks, scrolling, and keyboard input work remotely.
 5. Moving back to the left edge returns control to Computer A.
 6. Disconnecting either computer does not leave stuck keys or buttons.
+7. The emergency hotkey always returns control to Computer A.
 
 Start by analyzing the requirements and proposing the architecture. Do not generate the entire codebase before explaining the implementation plan.
