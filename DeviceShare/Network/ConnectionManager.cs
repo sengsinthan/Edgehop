@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using DeviceShare.Config;
 using DeviceShare.Logging;
+using DeviceShare.Screens;
 using DeviceShare.Security;
 
 namespace DeviceShare.Network;
@@ -44,6 +45,19 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     /// <summary>Raised on a background thread whenever the status snapshot may have changed.</summary>
     public event Action<ConnectionStatus>? StatusChanged;
+
+    /// <summary>Client: an input message from the server (raised on the connection's read thread, in order).</summary>
+    public event Action<Message>? InputReceived;
+
+    /// <summary>A connection that had reached Ready has closed (release held input, return control).</summary>
+    public event Action? PeerDisconnected;
+
+    /// <summary>Server: the connected client's monitors, once it has reported them.</summary>
+    public IReadOnlyList<ScreenRect>? ActivePeerScreens =>
+        Volatile.Read(ref _active) is { State: PeerState.Ready } peer ? peer.PeerScreens : null;
+
+    public string? ActivePeerName =>
+        Volatile.Read(ref _active) is { State: PeerState.Ready } peer ? peer.PeerName : null;
 
     public ConnectionStatus Status
     {
@@ -123,6 +137,20 @@ public sealed class ConnectionManager : IAsyncDisposable
             _pairingWindowUntilUtc = DateTime.UtcNow + PairingWindow;
         Log.Info("Pairing window opened.");
         Publish();
+    }
+
+    /// <summary>Server: queue an input message for the connected client. Non-blocking; called from the hook thread.</summary>
+    public bool TrySendInput(Message message) => Volatile.Read(ref _active)?.TrySend(message) ?? false;
+
+    /// <summary>Client: report this computer's monitors to the server (on connect and on display changes).</summary>
+    public void SendScreenInfo()
+    {
+        if (_configuration.Config.Role != DeviceRole.Client || Volatile.Read(ref _active) is not { State: PeerState.Ready } peer)
+            return;
+
+        var monitors = ScreenManager.GetMonitors().Take(Protocol.MaxMonitors).ToList();
+        peer.TrySend(new ScreenInfoMessage(monitors));
+        Log.Info($"Sent screens: {string.Join(", ", monitors)}");
     }
 
     public void ConfirmPairing() => Volatile.Read(ref _active)?.ConfirmPairing();
@@ -251,7 +279,11 @@ public sealed class ConnectionManager : IAsyncDisposable
             if (config.Role == DeviceRole.Client && clientAddress is not null)
                 config.LastServerAddress = clientAddress;
         });
+
+        SendScreenInfo();
     }
+
+    internal void OnInputReceived(Message message) => InputReceived?.Invoke(message);
 
     private void StartLoop(Func<CancellationToken, Task> loop)
     {
@@ -394,6 +426,8 @@ public sealed class ConnectionManager : IAsyncDisposable
                     _active = null;
             }
 
+            if (peer.WasReady)
+                PeerDisconnected?.Invoke();
             Publish();
         }
     }

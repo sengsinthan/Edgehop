@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using DeviceShare.Config;
 using DeviceShare.Logging;
+using DeviceShare.Screens;
 using DeviceShare.Security;
 
 namespace DeviceShare.Network;
@@ -74,6 +75,9 @@ public sealed class PeerConnection
     public string PeerName { get; private set; } = "";
 
     public string? PairingCode { get; private set; }
+
+    /// <summary>Server only: the client's monitors from its latest ScreenInfo.</summary>
+    public IReadOnlyList<ScreenRect>? PeerScreens { get; private set; }
 
     public bool PairingConfirmedLocally
     {
@@ -219,6 +223,10 @@ public sealed class PeerConnection
         if (_state == PeerState.Pairing)
             Close("Pairing cancelled.", RejectReason.PairingCancelled, fatal: true);
     }
+
+    /// <summary>Queues a message once the connection is Ready. Non-blocking; safe from the hook thread.</summary>
+    internal bool TrySend(Message message) =>
+        _state == PeerState.Ready && !IsClosing && _outgoing.Writer.TryWrite(message);
 
     private void Send(Message message) => _outgoing.Writer.TryWrite(message);
 
@@ -426,6 +434,17 @@ public sealed class PeerConnection
                     HandlePeerReject(reject.Reason);
                     return;
 
+                case ScreenInfoMessage screens when _isServer && _state == PeerState.Ready:
+                    PeerScreens = screens.Monitors;
+                    Log.Info($"{PeerName} screens: {string.Join(", ", screens.Monitors)}");
+                    Changed?.Invoke(this);
+                    break;
+
+                case EnterMessage or LeaveMessage or MouseMoveMessage or MouseButtonMessage or MouseWheelMessage
+                    when !_isServer && _state == PeerState.Ready:
+                    _owner.OnInputReceived(message);
+                    break;
+
                 default:
                     throw new ProtocolException($"Unexpected {message.Type} while {_state}.");
             }
@@ -439,10 +458,29 @@ public sealed class PeerConnection
         {
             while (await _outgoing.Reader.WaitToReadAsync(ct))
             {
-                // Batch everything queued into one TLS write.
+                // Batch everything queued into one TLS write. Mouse positions are absolute, so of
+                // consecutive moves only the latest matters; order with other messages is kept.
                 var used = 0;
-                while (used <= buffer.Length - Protocol.MaxMessageSize && _outgoing.Reader.TryRead(out var message))
+                MouseMoveMessage? pendingMove = null;
+                while (used <= buffer.Length - 2 * Protocol.MaxMessageSize && _outgoing.Reader.TryRead(out var message))
+                {
+                    if (message is MouseMoveMessage move)
+                    {
+                        pendingMove = move;
+                        continue;
+                    }
+
+                    if (pendingMove is not null)
+                    {
+                        used += Protocol.Write(pendingMove, buffer.AsSpan(used));
+                        pendingMove = null;
+                    }
+
                     used += Protocol.Write(message, buffer.AsSpan(used));
+                }
+
+                if (pendingMove is not null)
+                    used += Protocol.Write(pendingMove, buffer.AsSpan(used));
 
                 await _ssl!.WriteAsync(buffer.AsMemory(0, used), ct);
                 await _ssl.FlushAsync(ct);

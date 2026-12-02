@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using DeviceShare.Config;
+using DeviceShare.Screens;
 
 namespace DeviceShare.Network;
 
@@ -11,6 +12,21 @@ public enum MessageType : byte
     PairConfirm = 0x03,
     Ping = 0x04,
     Pong = 0x05,
+    ScreenInfo = 0x06,
+    Enter = 0x10,
+    Leave = 0x11,
+    MouseMove = 0x20,
+    MouseButton = 0x21,
+    MouseWheel = 0x22,
+}
+
+public enum MouseButton : byte
+{
+    Left = 1,
+    Right = 2,
+    Middle = 3,
+    X1 = 4,
+    X2 = 5,
 }
 
 public enum RejectReason : byte
@@ -35,6 +51,28 @@ public sealed record PingMessage(long Timestamp) : Message(MessageType.Ping);
 
 public sealed record PongMessage(long Timestamp) : Message(MessageType.Pong);
 
+/// <summary>Client → server: the client's monitors in physical pixels, primary first.</summary>
+public sealed record ScreenInfoMessage(IReadOnlyList<ScreenRect> Monitors) : Message(MessageType.ScreenInfo)
+{
+    public bool Equals(ScreenInfoMessage? other) => other is not null && Monitors.SequenceEqual(other.Monitors);
+
+    public override int GetHashCode() => Monitors.Count;
+}
+
+/// <summary>Server → client: control arrives; place the cursor at (X, Y) in client pixels.</summary>
+public sealed record EnterMessage(int X, int Y) : Message(MessageType.Enter);
+
+/// <summary>Server → client: control leaves; release anything still held.</summary>
+public sealed record LeaveMessage() : Message(MessageType.Leave);
+
+/// <summary>Server → client: absolute cursor position in client pixels.</summary>
+public sealed record MouseMoveMessage(int X, int Y) : Message(MessageType.MouseMove);
+
+public sealed record MouseButtonMessage(MouseButton Button, bool Down) : Message(MessageType.MouseButton);
+
+/// <summary>Wheel delta in Windows units (120 = one notch).</summary>
+public sealed record MouseWheelMessage(short Delta, bool Horizontal) : Message(MessageType.MouseWheel);
+
 /// <summary>Malformed or unexpected data from the peer. The connection is always closed.</summary>
 public sealed class ProtocolException(string message) : Exception(message);
 
@@ -50,10 +88,20 @@ public static class Protocol
     public const int MaxNameBytes = 64;
 
     /// <summary>Largest frame any current message produces (Hello with a max-length name).</summary>
-    public const int MaxMessageSize = HeaderSize + 1 + HelloFixedSize + MaxNameBytes;
+    public const int MaxMonitors = 16;
+
+    /// <summary>Largest frame any current message produces (ScreenInfo with the maximum monitors).</summary>
+    public const int MaxMessageSize = HeaderSize + 1 + 1 + MaxMonitors * MonitorSize;
 
     // version u16 + deviceId 16 + role u8 + peerPinned u8 + nameLen u8
     private const int HelloFixedSize = 2 + 16 + 1 + 1 + 1;
+
+    // x, y, width, height as i32
+    private const int MonitorSize = 16;
+
+    // Sanity limits for monitor geometry from the peer.
+    private const int MaxCoordinate = 100_000;
+    private const int MaxMonitorSide = 32_767;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -68,6 +116,12 @@ public static class Protocol
             PairConfirmMessage => 0,
             PingMessage ping => WriteInt64(payload, ping.Timestamp),
             PongMessage pong => WriteInt64(payload, pong.Timestamp),
+            ScreenInfoMessage screens => WriteScreenInfo(screens, payload),
+            EnterMessage enter => WritePoint(payload, enter.X, enter.Y),
+            LeaveMessage => 0,
+            MouseMoveMessage move => WritePoint(payload, move.X, move.Y),
+            MouseButtonMessage button => WriteButton(payload, button),
+            MouseWheelMessage wheel => WriteWheel(payload, wheel),
             _ => throw new ArgumentException($"Unsupported message {message.GetType().Name}.", nameof(message)),
         };
 
@@ -99,6 +153,16 @@ public static class Protocol
             MessageType.PairConfirm => payload.IsEmpty ? new PairConfirmMessage() : throw new ProtocolException("PairConfirm must have no payload."),
             MessageType.Ping => new PingMessage(BinaryPrimitives.ReadInt64LittleEndian(Exact(payload, 8, "Ping"))),
             MessageType.Pong => new PongMessage(BinaryPrimitives.ReadInt64LittleEndian(Exact(payload, 8, "Pong"))),
+            MessageType.ScreenInfo => ReadScreenInfo(payload),
+            MessageType.Enter => ReadPoint(Exact(payload, 8, "Enter"), (x, y) => new EnterMessage(x, y)),
+            MessageType.Leave => payload.IsEmpty ? new LeaveMessage() : throw new ProtocolException("Leave must have no payload."),
+            MessageType.MouseMove => ReadPoint(Exact(payload, 8, "MouseMove"), (x, y) => new MouseMoveMessage(x, y)),
+            MessageType.MouseButton => new MouseButtonMessage(
+                ReadEnum<MouseButton>(Exact(payload, 2, "MouseButton")[0], "mouse button"),
+                ReadFlag(payload[1], "button state")),
+            MessageType.MouseWheel => new MouseWheelMessage(
+                BinaryPrimitives.ReadInt16LittleEndian(Exact(payload, 3, "MouseWheel")),
+                ReadFlag(payload[2], "wheel direction")),
             var type => throw new ProtocolException($"Unknown message type 0x{(byte)type:X2}."),
         };
     }
@@ -160,6 +224,84 @@ public static class Protocol
 
         return new HelloMessage(version, deviceId, role, pinned, name);
     }
+
+    private static int WriteScreenInfo(ScreenInfoMessage message, Span<byte> payload)
+    {
+        var monitors = message.Monitors;
+        if (monitors.Count is 0 or > MaxMonitors)
+            throw new ArgumentException($"ScreenInfo needs 1 to {MaxMonitors} monitors.", nameof(message));
+
+        payload[0] = (byte)monitors.Count;
+        for (var i = 0; i < monitors.Count; i++)
+        {
+            var slot = payload.Slice(1 + i * MonitorSize, MonitorSize);
+            BinaryPrimitives.WriteInt32LittleEndian(slot, monitors[i].X);
+            BinaryPrimitives.WriteInt32LittleEndian(slot[4..], monitors[i].Y);
+            BinaryPrimitives.WriteInt32LittleEndian(slot[8..], monitors[i].Width);
+            BinaryPrimitives.WriteInt32LittleEndian(slot[12..], monitors[i].Height);
+        }
+
+        return 1 + monitors.Count * MonitorSize;
+    }
+
+    private static ScreenInfoMessage ReadScreenInfo(ReadOnlySpan<byte> payload)
+    {
+        if (payload.IsEmpty || payload[0] is 0 or > MaxMonitors)
+            throw new ProtocolException($"ScreenInfo must list 1 to {MaxMonitors} monitors.");
+
+        var count = payload[0];
+        Exact(payload, 1 + count * MonitorSize, "ScreenInfo");
+
+        var monitors = new ScreenRect[count];
+        for (var i = 0; i < count; i++)
+        {
+            var slot = payload.Slice(1 + i * MonitorSize, MonitorSize);
+            var rect = new ScreenRect(
+                BinaryPrimitives.ReadInt32LittleEndian(slot),
+                BinaryPrimitives.ReadInt32LittleEndian(slot[4..]),
+                BinaryPrimitives.ReadInt32LittleEndian(slot[8..]),
+                BinaryPrimitives.ReadInt32LittleEndian(slot[12..]));
+
+            if (Math.Abs(rect.X) > MaxCoordinate || Math.Abs(rect.Y) > MaxCoordinate
+                || rect.Width is < 1 or > MaxMonitorSide || rect.Height is < 1 or > MaxMonitorSide)
+                throw new ProtocolException($"ScreenInfo has an invalid monitor {rect}.");
+
+            monitors[i] = rect;
+        }
+
+        return new ScreenInfoMessage(monitors);
+    }
+
+    private static int WritePoint(Span<byte> payload, int x, int y)
+    {
+        BinaryPrimitives.WriteInt32LittleEndian(payload, x);
+        BinaryPrimitives.WriteInt32LittleEndian(payload[4..], y);
+        return 8;
+    }
+
+    private static Message ReadPoint(ReadOnlySpan<byte> payload, Func<int, int, Message> create) =>
+        create(BinaryPrimitives.ReadInt32LittleEndian(payload), BinaryPrimitives.ReadInt32LittleEndian(payload[4..]));
+
+    private static int WriteButton(Span<byte> payload, MouseButtonMessage message)
+    {
+        payload[0] = (byte)message.Button;
+        payload[1] = message.Down ? (byte)1 : (byte)0;
+        return 2;
+    }
+
+    private static int WriteWheel(Span<byte> payload, MouseWheelMessage message)
+    {
+        BinaryPrimitives.WriteInt16LittleEndian(payload, message.Delta);
+        payload[2] = message.Horizontal ? (byte)1 : (byte)0;
+        return 3;
+    }
+
+    private static bool ReadFlag(byte value, string name) => value switch
+    {
+        0 => false,
+        1 => true,
+        _ => throw new ProtocolException($"Invalid {name} {value}."),
+    };
 
     private static ReadOnlySpan<byte> Exact(ReadOnlySpan<byte> payload, int length, string name) =>
         payload.Length == length ? payload : throw new ProtocolException($"{name} payload must be {length} bytes, got {payload.Length}.");

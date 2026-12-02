@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using DeviceShare.Config;
 using DeviceShare.Network;
+using DeviceShare.Screens;
 
 namespace DeviceShare.Tests;
 
@@ -15,6 +16,15 @@ public sealed class ProtocolTests
         new PairConfirmMessage(),
         new PingMessage(long.MaxValue),
         new PongMessage(-1),
+        new ScreenInfoMessage([new ScreenRect(0, 0, 1920, 1080), new ScreenRect(-2560, -200, 2560, 1440)]),
+        new ScreenInfoMessage(Enumerable.Range(0, Protocol.MaxMonitors).Select(i => new ScreenRect(i * 100, 0, 100, 100)).ToList()),
+        new EnterMessage(-1920, 540),
+        new LeaveMessage(),
+        new MouseMoveMessage(int.MaxValue, int.MinValue),
+        new MouseButtonMessage(MouseButton.Left, true),
+        new MouseButtonMessage(MouseButton.X2, false),
+        new MouseWheelMessage(-120, false),
+        new MouseWheelMessage(240, true),
     ];
 
     [Theory]
@@ -72,6 +82,18 @@ public sealed class ProtocolTests
     [InlineData(new byte[] { (byte)MessageType.PairConfirm, 0 })]      // unexpected payload
     [InlineData(new byte[] { (byte)MessageType.Hello, 1 })]            // truncated version
     [InlineData(new byte[] { (byte)MessageType.Hello, 1, 0, 1, 2 })]   // truncated v1 Hello
+    [InlineData(new byte[] { (byte)MessageType.ScreenInfo })]          // missing count
+    [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 0 })]       // zero monitors
+    [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 17 })]      // too many monitors
+    [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 1, 0, 0 })] // truncated monitor
+    [InlineData(new byte[] { (byte)MessageType.Enter, 1, 2, 3 })]      // short Enter
+    [InlineData(new byte[] { (byte)MessageType.Leave, 0 })]            // unexpected payload
+    [InlineData(new byte[] { (byte)MessageType.MouseMove, 0, 0, 0, 0, 0, 0, 0 })]
+    [InlineData(new byte[] { (byte)MessageType.MouseButton, 0, 1 })]   // undefined button
+    [InlineData(new byte[] { (byte)MessageType.MouseButton, 6, 1 })]   // undefined button
+    [InlineData(new byte[] { (byte)MessageType.MouseButton, 1, 2 })]   // invalid down flag
+    [InlineData(new byte[] { (byte)MessageType.MouseWheel, 120, 0, 2 })] // invalid direction
+    [InlineData(new byte[] { (byte)MessageType.MouseWheel, 120, 0 })]  // short wheel
     public void Read_RejectsMalformedBodies(byte[] body)
     {
         Assert.Throws<ProtocolException>(() => Protocol.Read(body));
@@ -111,6 +133,24 @@ public sealed class ProtocolTests
     {
         var body = HelloBody(name: "AB");
         body[^1] = 0xFF;
+
+        Assert.Throws<ProtocolException>(() => Protocol.Read(body));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, 1080)]          // zero width
+    [InlineData(0, 0, 1920, -1)]         // negative height
+    [InlineData(0, 0, 40000, 1080)]      // absurd width
+    [InlineData(200_000, 0, 1920, 1080)] // absurd position
+    public void Read_RejectsInvalidMonitorGeometry(int x, int y, int width, int height)
+    {
+        var body = new byte[2 + 16];
+        body[0] = (byte)MessageType.ScreenInfo;
+        body[1] = 1;
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(2), x);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(6), y);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(10), width);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(14), height);
 
         Assert.Throws<ProtocolException>(() => Protocol.Read(body));
     }
