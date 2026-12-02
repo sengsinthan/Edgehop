@@ -113,7 +113,7 @@ public static class Protocol
     private const int MaxCoordinate = 100_000;
     private const int MaxMonitorSide = 32_767;
 
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    internal static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>Writes a complete frame (length prefix included). Returns the number of bytes written.</summary>
     public static int Write(Message message, Span<byte> destination)
@@ -365,7 +365,7 @@ public static class Protocol
     }
 
     /// <summary>UTF-8 bytes of <paramref name="value"/>, cut to at most <paramref name="maxBytes"/> without splitting a character.</summary>
-    private static byte[] TruncateUtf8(string value, int maxBytes)
+    internal static byte[] TruncateUtf8(string value, int maxBytes)
     {
         var bytes = Encoding.UTF8.GetBytes(value);
         if (bytes.Length <= maxBytes)

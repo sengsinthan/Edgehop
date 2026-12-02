@@ -17,6 +17,7 @@ public partial class App : Application
     private CertificateStore? _certificate;
     private ConnectionManager? _connections;
     private InputInjector? _injector;
+    private DeviceDiscovery? _discovery;
     private InputCapture? _capture;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -45,6 +46,7 @@ public partial class App : Application
         _certificate = CertificateStore.LoadOrCreate(AppPaths.DataDirectory, config.DisplayName);
         _connections = new ConnectionManager(configuration, _certificate);
         _injector = new InputInjector();
+        _discovery = new DeviceDiscovery(configuration);
         _capture = new InputCapture(_connections, configuration);
 
         // Client: inject what the server sends; never leave buttons held when the link drops.
@@ -61,6 +63,7 @@ public partial class App : Application
         if (config.Role == DeviceRole.Server)
             _capture.Start();
         _connections.Start();
+        _discovery.Start(); // server: announce; client: listen for servers
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -71,6 +74,8 @@ public partial class App : Application
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             _capture?.Stop();
+            if (_discovery is not null)
+                Task.Run(_discovery.StopAsync).Wait(TimeSpan.FromSeconds(1)); // off the UI thread: no deadlock on its context
             if (_connections is not null && !Task.Run(_connections.StopAsync).Wait(TimeSpan.FromSeconds(3)))
                 Log.Warn("Network shutdown timed out.");
             _injector?.ReleaseAll();

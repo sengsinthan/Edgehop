@@ -558,7 +558,7 @@ public sealed class PeerConnection
         Changed?.Invoke(this);
     }
 
-    private static string SanitizeName(string name)
+    internal static string SanitizeName(string name)
     {
         var clean = new string(name.Where(c => !char.IsControl(c)).ToArray()).Trim();
         return clean.Length > 0 ? clean : "Unknown device";
