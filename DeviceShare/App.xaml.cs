@@ -2,6 +2,7 @@
 using System.Windows.Threading;
 using DeviceShare.Config;
 using DeviceShare.Logging;
+using DeviceShare.Network;
 using DeviceShare.Security;
 
 namespace DeviceShare;
@@ -12,6 +13,7 @@ public partial class App : Application
 
     private Mutex? _singleInstanceMutex;
     private CertificateStore? _certificate;
+    private ConnectionManager? _connections;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -37,9 +39,11 @@ public partial class App : Application
         Log.Info($"Device {config.DeviceId} \"{config.DisplayName}\", port {config.Port}");
 
         _certificate = CertificateStore.LoadOrCreate(AppPaths.DataDirectory, config.DisplayName);
+        _connections = new ConnectionManager(configuration, _certificate);
 
-        MainWindow = new MainWindow(config, _certificate);
+        MainWindow = new MainWindow(configuration, _certificate, _connections);
         MainWindow.Show();
+        _connections.Start();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -47,6 +51,8 @@ public partial class App : Application
         if (_singleInstanceMutex is not null)
         {
             Log.Info("DeviceShare exiting");
+            if (_connections is not null && !Task.Run(_connections.StopAsync).Wait(TimeSpan.FromSeconds(3)))
+                Log.Warn("Network shutdown timed out.");
             _certificate?.Dispose();
             _singleInstanceMutex.ReleaseMutex();
             _singleInstanceMutex.Dispose();
