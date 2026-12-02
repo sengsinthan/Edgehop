@@ -4,9 +4,32 @@ using static DeviceShare.Input.NativeMethods;
 
 namespace DeviceShare.Screens;
 
+/// <summary>A side of a screen. Also says where the client sits relative to the server.</summary>
+public enum ScreenEdge : byte
+{
+    Left = 1,
+    Right = 2,
+    Top = 3,
+    Bottom = 4,
+}
+
+/// <summary>How a cursor position relates to a switch edge.</summary>
+public enum EdgeContact : byte
+{
+    /// <summary>Not on a switch edge (or in a corner dead zone).</summary>
+    None,
+
+    /// <summary>On the edge pixel, but not pushing past it (e.g. moving along the edge).</summary>
+    OnEdge,
+
+    /// <summary>The requested position is past the edge: the user is pushing against it.</summary>
+    Pushing,
+}
+
 /// <summary>
-/// Screen geometry: monitor queries (physical pixels) and the pure math for clamping and
-/// absolute-coordinate normalization. Layout and edge detection join in Phase 4.
+/// Screen geometry: monitor queries (physical pixels) and the pure math for clamping, edge
+/// detection, mapping between computers and absolute-coordinate normalization.
+/// Methods taking spans are allocation-free so the hook callbacks can use them.
 /// </summary>
 public static unsafe class ScreenManager
 {
@@ -45,7 +68,7 @@ public static unsafe class ScreenManager
     /// Returns (x, y) if it's on a monitor, otherwise the nearest point on any monitor.
     /// Handles non-rectangular layouts (gaps between offset monitors).
     /// </summary>
-    public static (int X, int Y) Clamp(IReadOnlyList<ScreenRect> monitors, int x, int y)
+    public static (int X, int Y) Clamp(ReadOnlySpan<ScreenRect> monitors, int x, int y)
     {
         var best = (X: x, Y: y);
         var bestDistance = long.MaxValue;
@@ -68,6 +91,107 @@ public static unsafe class ScreenManager
         return best;
     }
 
+    /// <summary>Bounding box of the monitors.</summary>
+    public static ScreenRect GetBounds(ReadOnlySpan<ScreenRect> monitors)
+    {
+        if (monitors.IsEmpty)
+            throw new ArgumentException("At least one monitor is required.", nameof(monitors));
+
+        int left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
+        foreach (var m in monitors)
+        {
+            left = Math.Min(left, m.X);
+            top = Math.Min(top, m.Y);
+            right = Math.Max(right, m.Right);
+            bottom = Math.Max(bottom, m.Bottom);
+        }
+
+        return new ScreenRect(left, top, right - left, bottom - top);
+    }
+
+    public static ScreenEdge Opposite(ScreenEdge edge) => edge switch
+    {
+        ScreenEdge.Left => ScreenEdge.Right,
+        ScreenEdge.Right => ScreenEdge.Left,
+        ScreenEdge.Top => ScreenEdge.Bottom,
+        _ => ScreenEdge.Top,
+    };
+
+    /// <summary>
+    /// Classifies a requested cursor position (which may lie past the screen, as the low-level
+    /// mouse hook reports it) against the switch edges on one side of these monitors.
+    /// A monitor's side is a switch edge only where no other monitor lies beyond it, and the
+    /// <paramref name="cornerSize"/> pixels at each end of a monitor's side are dead zones.
+    /// </summary>
+    public static EdgeContact GetEdgeContact(ReadOnlySpan<ScreenRect> monitors, ScreenEdge edge, int x, int y, int cornerSize)
+    {
+        var (cx, cy) = Clamp(monitors, x, y);
+        var m = MonitorAt(monitors, cx, cy);
+
+        var (onEdge, along, start, length, beyond) = edge switch
+        {
+            ScreenEdge.Left => (cx == m.X, cy, m.Y, m.Height, x < cx),
+            ScreenEdge.Right => (cx == m.Right - 1, cy, m.Y, m.Height, x > cx),
+            ScreenEdge.Top => (cy == m.Y, cx, m.X, m.Width, y < cy),
+            _ => (cy == m.Bottom - 1, cx, m.X, m.Width, y > cy),
+        };
+
+        if (!onEdge || along < start + cornerSize || along >= start + length - cornerSize)
+            return EdgeContact.None;
+
+        foreach (var o in monitors)
+        {
+            var isBeyond = edge switch
+            {
+                ScreenEdge.Left => o.Right <= m.X && o.Y <= cy && cy < o.Bottom,
+                ScreenEdge.Right => o.X >= m.Right && o.Y <= cy && cy < o.Bottom,
+                ScreenEdge.Top => o.Bottom <= m.Y && o.X <= cx && cx < o.Right,
+                _ => o.Y >= m.Bottom && o.X <= cx && cx < o.Right,
+            };
+            if (isBeyond)
+                return EdgeContact.None; // another monitor of the same computer continues this way
+        }
+
+        return beyond ? EdgeContact.Pushing : EdgeContact.OnEdge;
+    }
+
+    /// <summary>
+    /// Maps a cursor leaving <paramref name="from"/> through its <paramref name="edge"/> onto
+    /// <paramref name="to"/> (the computer beyond that edge): the position along the edge keeps its
+    /// proportion between the two bounding boxes, and the result lies <paramref name="inset"/>
+    /// pixels inside the opposite side of <paramref name="to"/>, clamped onto one of its monitors.
+    /// </summary>
+    public static (int X, int Y) MapAcrossEdge(
+        ReadOnlySpan<ScreenRect> from, ReadOnlySpan<ScreenRect> to, ScreenEdge edge, int x, int y, int inset)
+    {
+        var a = GetBounds(from);
+        var b = GetBounds(to);
+
+        var (tx, ty) = edge switch
+        {
+            ScreenEdge.Left => (b.Right - 1 - Math.Min(inset, b.Width - 1), MapAlong(y, a.Y, a.Height, b.Y, b.Height)),
+            ScreenEdge.Right => (b.X + Math.Min(inset, b.Width - 1), MapAlong(y, a.Y, a.Height, b.Y, b.Height)),
+            ScreenEdge.Top => (MapAlong(x, a.X, a.Width, b.X, b.Width), b.Bottom - 1 - Math.Min(inset, b.Height - 1)),
+            _ => (MapAlong(x, a.X, a.Width, b.X, b.Width), b.Y + Math.Min(inset, b.Height - 1)),
+        };
+
+        return Clamp(to, tx, ty);
+    }
+
+    /// <summary>
+    /// Proportional position: the first pixel of one range maps to the first of the other and the
+    /// last to the last, rounding to the nearest pixel in between.
+    /// </summary>
+    public static int MapAlong(int value, int fromStart, int fromLength, int toStart, int toLength)
+    {
+        if (fromLength <= 1 || toLength <= 1)
+            return toStart;
+
+        var offset = (long)Math.Clamp(value - fromStart, 0, fromLength - 1);
+        var span = fromLength - 1L;
+        return toStart + (int)((offset * (toLength - 1) + span / 2) / span);
+    }
+
     /// <summary>
     /// Pixel → normalized 0..65535 for <c>MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK</c>.
     /// <c>ceil(p * 65536 / size)</c> lands on pixel p whether Windows maps back by truncating
@@ -78,6 +202,17 @@ public static unsafe class ScreenManager
         var p = Math.Clamp(pixel - origin, 0, size - 1);
         var n = ((long)p * 65536 + size - 1) / size;
         return (int)Math.Min(n, 65535);
+    }
+
+    private static ScreenRect MonitorAt(ReadOnlySpan<ScreenRect> monitors, int x, int y)
+    {
+        foreach (var m in monitors)
+        {
+            if (m.Contains(x, y))
+                return m;
+        }
+
+        return monitors[0];
     }
 
     [UnmanagedCallersOnly]
@@ -163,4 +298,51 @@ public sealed class VirtualCursor
 
         return _monitors[0];
     }
+}
+
+/// <summary>
+/// The anti-accidental-switch timer: the user must keep pushing against a switch edge for
+/// <see cref="DelayMs"/>. Pushes must be continuous (no gap over <see cref="MaxPushGapMs"/>), so
+/// resting on the edge and nudging later doesn't count. Times are event timestamps in ms
+/// (wrapping tick counts). Hook-thread only; allocation-free.
+/// </summary>
+public sealed class EdgeDwell(int delayMs)
+{
+    public const uint MaxPushGapMs = 100;
+
+    private bool _active;
+    private uint _since;
+    private uint _lastPush;
+
+    public int DelayMs { get; set; } = delayMs;
+
+    /// <summary>Feeds one mouse event; returns true when the switch should happen.</summary>
+    public bool Update(EdgeContact contact, uint timeMs)
+    {
+        switch (contact)
+        {
+            case EdgeContact.None:
+                _active = false;
+                return false;
+
+            case EdgeContact.OnEdge:
+                return false; // e.g. moving along the edge: neither starts nor cancels a push
+
+            default:
+                if (!_active || timeMs - _lastPush > MaxPushGapMs)
+                {
+                    _active = true;
+                    _since = timeMs;
+                }
+
+                _lastPush = timeMs;
+                if (timeMs - _since < (uint)Math.Max(0, DelayMs))
+                    return false;
+
+                _active = false;
+                return true;
+        }
+    }
+
+    public void Reset() => _active = false;
 }
