@@ -126,8 +126,8 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 | 0x01 | Hello | both | version u16, deviceId Guid(16), role u8, peerPinned u8, nameLen u8, name UTF-8 (≤ 64 B) | Handshake |
 | 0x02 | Reject | both | reason u8 (Version, NotPaired, Role, PairingCancelled, Busy) then close | any |
 | 0x03 | PairConfirm | both | none | Pairing |
-| 0x04 | Ping | both | timestamp u64 | Ready |
-| 0x05 | Pong | both | echoed timestamp u64 | Ready |
+| 0x04 | Ping | both | timestamp i64 | Pairing, Ready |
+| 0x05 | Pong | both | echoed timestamp i64 | Pairing, Ready |
 | 0x06 | ScreenInfo | client→server | count u8 (1–16), then x, y, w, h i32 per monitor | Ready |
 | 0x10 | Enter | server→client | x, y i32 (client pixels) | Ready |
 | 0x11 | Leave | server→client | none | Ready |
@@ -141,20 +141,24 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 ### 3.4 Connection State Machine
 
 ```
-TCP connect ─► TLS handshake ─► Hello exchange (5 s timeout)
+TCP connect ─► TLS handshake (10 s) ─► client sends Hello ─► server validates (5 s timeout)
                                    │
           version mismatch / role conflict ──► Reject, close
+          server busy with another device ───► Reject(Busy), close   (same device: replaces old connection)
                                    │
-          both peerPinned=1 ──────────────────► Ready
-          otherwise, server in pairing window ► Pairing ─► both PairConfirm ─► pin + save ─► Ready
+          both pinned ────────────────────────► server sends Hello ─► Ready
+          otherwise, server in pairing window ► server sends Hello ─► Pairing ─► both PairConfirm ─► pin + save ─► Ready
           otherwise ──────────────────────────► Reject(NotPaired), close
 ```
+
+The server only answers with Hello once it has accepted the client, so the client never shows a pairing code for a connection that is about to be rejected. "Both pinned" = this side pins the peer's certificate **and** the peer's Hello says `peerPinned=1`. Both sides compute it the same way.
 
 - **Pairing code:** `SHA-256(sort(fpServer, fpClient))` → first 4 bytes mod 1,000,000 → 6 digits, shown on both screens.
 - The server's pairing window opens only when the user clicks **"Pair new device"** and closes after 2 minutes. Unknown devices can't trigger prompts otherwise.
 - **Validation:** an unknown type, an oversize frame, a payload length that doesn't match the type, an out-of-range enum, a message in the wrong state, or an input message from a client all **close the connection** and are logged.
-- **Heartbeat:** a Ping every 1 s. 3 s with no traffic means the connection is dead. Round-trip time feeds the latency indicator (Phase 6).
-- **Reconnect** (client): backoff of 1 s, 2 s, 5 s, then 10 s repeating, to the last known server address.
+- **Heartbeat:** a Ping every 1 s, from the end of the handshake (so also during pairing). 3 s with no traffic means the connection is dead. Round-trip time feeds the latency indicator.
+- **Reconnect** (client): backoff of 1 s, 2 s, 5 s, then 10 s repeating, to the last known server address. No retry after NotPaired, Version, Role, or a cancelled pairing, because retrying can't fix those.
+- **Graceful close:** flush the last message (e.g. Reject), half-close the socket, and drain incoming data until the peer closes (1 s limit). Closing a socket with unread data makes Windows send a TCP reset, which can discard the Reject before the peer reads it.
 
 ---
 
@@ -269,16 +273,17 @@ Exit: `dotnet build` and `dotnet test` succeed. First run creates config, certif
 ### Phase 1: Basic Connectivity (secure)
 
 Tasks:
-- [ ] `Protocol`: frame encode/decode, Hello/Reject/PairConfirm/Ping/Pong, validation rules.
-- [ ] `PeerConnection`: TLS (mutual) → Hello → state machine (§3.4), read loop, send loop over a `Channel`, heartbeat, timeouts.
-- [ ] `ConnectionManager` (server): `TcpListener`, private-address check, one active client for now (`Reject(Busy)` for others), pairing window.
-- [ ] `ConnectionManager` (client): connect by IP:port, reconnect with backoff, remembers the last address.
-- [ ] Pairing: compute the code, show the pairing dialog on both sides, both confirm, store `{id, name, certSha256}`.
-- [ ] UI (MainWindow):
+- [x] `Protocol`: frame encode/decode, Hello/Reject/PairConfirm/Ping/Pong, validation rules.
+- [x] `PeerConnection`: TLS (mutual) → Hello → state machine (§3.4), read loop, send loop over a `Channel`, heartbeat, timeouts.
+- [x] `ConnectionManager` (server): `TcpListener`, private-address check, one active client for now (`Reject(Busy)` for others), pairing window.
+- [x] `ConnectionManager` (client): connect by IP:port, reconnect with backoff, remembers the last address.
+- [x] Pairing: compute the code, show the pairing panel on both sides, both confirm, store `{id, name, certSha256}`.
+- [x] UI (MainWindow):
   - This computer: name, short device ID, short fingerprint, role selector (Server / Client).
   - Server: listening port and local IPv4 addresses, "Pair new device" button, connected-client status.
   - Client: IP:port box, Connect/Disconnect, status (Disconnected / Connecting / Pairing / Connected / Reconnecting in N s).
-- [ ] Unit tests: frame round-trip for every message, oversize/truncated/unknown frames rejected, pairing code is deterministic and order-independent.
+- [x] Unit tests: frame round-trip for every message, oversize/truncated/unknown frames rejected, pairing code is deterministic and order-independent.
+- [x] Loopback integration tests (real TCP + TLS on 127.0.0.1, no firewall prompt): unpaired client rejected, pair then reconnect after restart, cancelled pairing, client reconnects after server restart.
 
 Two-PC test checklist:
 1. PC-A Server, PC-B Client. Allow the firewall prompt on PC-A.
@@ -286,7 +291,7 @@ Two-PC test checklist:
 3. PC-A: "Pair new device". PC-B: Connect. Both show the **same** 6-digit code → confirm on both → Connected.
 4. Restart both apps → they reconnect automatically **without** pairing.
 5. Unplug PC-A's network cable for 10 s → PC-B shows Reconnecting → plug back in → Connected within about 10 s.
-6. Delete PC-A's config → PC-B is rejected and asked to pair again.
+6. Close the app on PC-A, delete `%AppData%\DeviceShare\config.json`, start it again (it defaults to Server) → PC-B is rejected and asked to pair again.
 7. Check the log files on both PCs for the handshake and pairing entries.
 
 ### Phase 2: Mouse Sharing
