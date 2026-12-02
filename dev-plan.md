@@ -94,6 +94,7 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 
 - Forward `vkCode`, `scanCode`, and the extended flag. The client injects with `KEYEVENTF_SCANCODE` (plus `KEYEVENTF_EXTENDEDKEY` when needed), and falls back to the virtual-key code when the scan code is 0.
 - **Key routing table** on the server: a key-up always goes to the machine that received the matching key-down, even if control switched in between. This prevents stuck keys on either side.
+- **Modifiers alone:** the hotkey's arrow/Esc is swallowed, so Ctrl/Alt/Shift look pressed and released alone (Alt menu, input-language switch). An unassigned key (VK 0xE8) is tapped wherever the modifiers went to cancel that.
 - The server suppresses Win, Alt+Tab, Ctrl+Esc, and similar keys while remote, so they act on the client. Ctrl+Alt+Del and Win+L cannot be intercepted (see §4).
 
 ---
@@ -135,7 +136,7 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 | 0x21 | MouseButton | server→client | button u8 (1 L, 2 R, 3 M, 4 X1, 5 X2), down u8 | Ready |
 | 0x22 | MouseWheel | server→client | delta i16, horizontal u8 | Ready |
 | 0x30 | Key | server→client | vk u16, scan u16, flags u8 (bit0 up, bit1 extended) | Ready |
-| 0x31 | ReleaseAll | server→client | none | Ready |
+| ~~0x31~~ | ~~ReleaseAll~~ | | Not needed: Leave releases everything | |
 | 0x40 | Clipboard | both | UTF-8 text (≤ 1 MB) | Ready (Phase 6) |
 
 ### 3.4 Connection State Machine
@@ -321,13 +322,15 @@ Two-PC test checklist:
 ### Phase 3: Keyboard Sharing
 
 Tasks:
-- [ ] Keyboard hook: full capture. Suppress while Remote. Pass through while Local.
-- [ ] `Key` message: vk + scan + extended flag. Client injects with `KEYEVENTF_SCANCODE` and falls back to the VK.
-- [ ] Key routing table: a key-up goes where its key-down went.
-- [ ] `InputInjector` tracks held keys. `ReleaseAll` on Leave, disconnect, heartbeat timeout, and app exit.
-- [ ] Server: session lock / secure-desktop notification forces Local + ReleaseAll.
-- [ ] Special keys: arrows, Insert/Delete/Home/End/PgUp/PgDn, numpad (NumLock on and off), right Ctrl/Alt, Win, Apps, PrintScreen, Pause, media keys (VK fallback).
-- [ ] Unit tests: key routing table, message flag encoding.
+- [x] Keyboard hook: full capture. Suppress while Remote. Pass through while Local.
+- [x] `Key` message: vk + scan + extended flag. Client injects with `KEYEVENTF_SCANCODE` and falls back to the VK when the scan code is 0, and always for Pause (its scan code 0x45 would otherwise toggle NumLock).
+- [x] Key routing table (`KeyRouter`): a key-up and auto-repeat go where the key-down went. When control leaves, keys still held for the client are swallowed on release (the client already released them).
+- [x] `InputInjector` tracks held keys and releases them (reverse order) on Leave, disconnect, heartbeat timeout and exit. A separate `ReleaseAll` message wasn't needed: Leave does the same job.
+- [x] Session lock forces Local (done in Phase 2).
+- [x] Special keys: extended keys via the extended flag, Pause via VK, AltGr's fake LCtrl (scan | 0x200) not forwarded (the client's layout adds its own).
+- [x] Hotkeys keep working while remote: modifiers are tracked from the hook itself, because suppressed keys never reach `GetAsyncKeyState`.
+- [x] Mask key (unassigned VK 0xE8) tapped where the modifiers went whenever a hotkey is used, and on the client before releasing held modifiers, so Ctrl/Alt/Shift released "alone" don't open the Alt menu or switch the input language.
+- [x] Unit tests: key routing table, key flag encoding and validation, scan code vs VK choice. Loopback: key messages arrive in order with mouse messages.
 
 Two-PC test checklist:
 1. Remote: type in Notepad on PC-B, including Shift symbols and Caps Lock.
@@ -336,6 +339,7 @@ Two-PC test checklist:
 4. Hold Ctrl+A on PC-B, pull the cable → Ctrl is released on PC-B within 3 s.
 5. Different layouts: set PC-B to another layout (e.g. French AZERTY) → the keys produce PC-B's layout characters.
 6. Win+L while remote → PC-A locks (expected). On unlock, PC-A is local and PC-B has no stuck Win key.
+7. Use the hotkeys repeatedly on both sides → no Alt menu pops up and the input language doesn't change.
 
 ### Phase 4: Seamless Screen Switching (MVP complete)
 
