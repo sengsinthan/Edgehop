@@ -169,7 +169,7 @@ TCP connect ─► TLS handshake ─► Hello exchange (5 s timeout)
 | **Ctrl+Alt+Del and Win+L** can't be blocked by hooks. | Pressed while remote, they act on the **server**. | Documented. Win+L locks the server, which triggers the session-lock handling above. |
 | **`MOUSEEVENTF_ABSOLUTE` normalization** rounds to 0–65535. | Off-by-one pixel, cursor can't reach the last pixel or edge. | Correct rounding formula. Unit-tested. Clamp inside bounds. |
 | **DPI virtualization:** without Per-Monitor V2, coordinates are scaled. | Wrong edges and mapping. | PMv2 in `app.manifest`. All geometry in physical pixels. |
-| **SChannel + ephemeral keys:** `SslStream` on Windows fails with an in-memory-only private key. | TLS handshake error. | Persist the certificate (export/import PFX with `PersistKeySet`, or the CurrentUser\My store). |
+| **SChannel + ephemeral keys:** `SslStream` on Windows fails with an in-memory-only private key. | TLS handshake error. | Export to PFX and always load from it (`UserKeySet`, not `EphemeralKeySet`). Avoid `PersistKeySet`, which leaves a key file in the profile on every load. |
 | **Session 0:** services can't hook or inject desktop input. | | Normal desktop app only (spec §2). |
 | **SetCursorPos** while parking may produce a synthetic move. | A fake delta. | Ignore moves whose `pt` equals the park point right after a warp. Verify in Phase 2. |
 | **Pinned cursor visible on server** while remote. | Cosmetic. The cursor sits at the centre of the server's screen. | Accept for MVP. Revisit later (polish). |
@@ -258,11 +258,11 @@ Each phase ends with: build passes, unit tests pass, the manual two-PC checklist
 ### Phase 0: Skeleton
 
 Tasks:
-- [ ] `app.manifest` with PerMonitorV2. Single-instance guard (named mutex).
-- [ ] `Log` static helper. Global exception handlers (`DispatcherUnhandledException`, `AppDomain`, `TaskScheduler`) log to file.
-- [ ] `ConfigurationManager` + `AppConfig`: generate deviceId on first run, default displayName = hostname, default port 24850.
-- [ ] `CertificateStore`: create an ECDSA P-256 self-signed certificate (10-year validity), persist as PFX with a DPAPI-protected password, load it on start, expose the SHA-256 fingerprint.
-- [ ] `DeviceShare.Tests` project added to the solution.
+- [x] `app.manifest` with PerMonitorV2. Single-instance guard (named mutex).
+- [x] `Log` static helper. Global exception handlers (`DispatcherUnhandledException`, `AppDomain`, `TaskScheduler`) log to file.
+- [x] `ConfigurationManager` + `AppConfig`: generate deviceId on first run, default displayName = hostname, default port 24850.
+- [x] `CertificateStore`: create an ECDSA P-256 self-signed certificate (10-year validity), persist as PFX with a DPAPI-protected password, load it on start, expose the SHA-256 fingerprint.
+- [x] `DeviceShare.Tests` project added to the solution.
 
 Exit: `dotnet build` and `dotnet test` succeed. First run creates config, certificate, and log. Second run reuses them.
 
