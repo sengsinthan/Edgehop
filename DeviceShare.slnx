@@ -4,5 +4,6 @@
     <File Path="app-spec.md" />
     <File Path="dev-plan.md" />
   </Folder>
+  <Project Path="DeviceShare.Tests/DeviceShare.Tests.csproj" />
   <Project Path="DeviceShare/DeviceShare.csproj" />
 </Solution>
