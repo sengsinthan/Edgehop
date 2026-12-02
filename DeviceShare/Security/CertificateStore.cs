@@ -30,7 +30,7 @@ public sealed class CertificateStore : IDisposable
     public string ShortFingerprint =>
         string.Join('-', Enumerable.Range(0, 4).Select(i => Fingerprint.Substring(i * 4, 4)));
 
-    public static string GetFingerprint(X509Certificate2 certificate) =>
+    public static string GetFingerprint(X509Certificate certificate) =>
         Convert.ToHexString(certificate.GetCertHash(HashAlgorithmName.SHA256));
 
     /// <summary>
