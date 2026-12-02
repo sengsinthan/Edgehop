@@ -19,6 +19,7 @@ public enum MessageType : byte
     MouseButton = 0x21,
     MouseWheel = 0x22,
     Key = 0x30,
+    Clipboard = 0x40,
 }
 
 public enum MouseButton : byte
@@ -83,6 +84,12 @@ public sealed record MouseWheelMessage(short Delta, bool Horizontal) : Message(M
 /// </summary>
 public sealed record KeyMessage(ushort VirtualKey, ushort ScanCode, bool Up, bool Extended) : Message(MessageType.Key);
 
+/// <summary>
+/// Either direction (v3): clipboard text, 1 byte to 1 MB of UTF-8. Sent only by a computer that has
+/// clipboard sharing on, and applied only by one that has it on too.
+/// </summary>
+public sealed record ClipboardMessage(string Text) : Message(MessageType.Clipboard);
+
 /// <summary>Malformed or unexpected data from the peer. The connection is always closed.</summary>
 public sealed class ProtocolException(string message) : Exception(message);
 
@@ -92,10 +99,17 @@ public sealed class ProtocolException(string message) : Exception(message);
 /// </summary>
 public static class Protocol
 {
-    public const ushort Version = 2; // v2: RejectReason.Disconnected
+    public const ushort Version = 3; // v2: RejectReason.Disconnected; v3: Clipboard
     public const int HeaderSize = 4;
     public const int MaxFrameLength = 64 * 1024;
     public const int MaxNameBytes = 64;
+
+    /// <summary>Clipboard text limit (UTF-8 bytes). Only Clipboard frames may exceed <see cref="MaxFrameLength"/>.</summary>
+    public const int MaxClipboardBytes = 1024 * 1024;
+    public const int MaxClipboardFrameLength = 1 + MaxClipboardBytes;
+
+    /// <summary>Length prefix plus type: what a reader needs to validate a frame before reading the rest.</summary>
+    public const int FrameHeaderSize = HeaderSize + 1;
 
     /// <summary>Largest frame any current message produces (Hello with a max-length name).</summary>
     public const int MaxMonitors = 16;
@@ -133,6 +147,7 @@ public static class Protocol
             MouseButtonMessage button => WriteButton(payload, button),
             MouseWheelMessage wheel => WriteWheel(payload, wheel),
             KeyMessage key => WriteKey(payload, key),
+            ClipboardMessage clipboard => WriteClipboard(clipboard, payload),
             _ => throw new ArgumentException($"Unsupported message {message.GetType().Name}.", nameof(message)),
         };
 
@@ -141,14 +156,22 @@ public static class Protocol
         return HeaderSize + 1 + payloadLength;
     }
 
-    /// <summary>Validates the 4-byte length prefix and returns the body length (type + payload).</summary>
+    /// <summary>
+    /// Validates a frame header (<see cref="FrameHeaderSize"/> bytes: length prefix and type) and
+    /// returns the body length (type + payload). Only a Clipboard frame may be larger than
+    /// <see cref="MaxFrameLength"/>, so nothing else makes the reader allocate a big buffer.
+    /// </summary>
     public static int ReadLength(ReadOnlySpan<byte> header)
     {
         var length = BinaryPrimitives.ReadUInt32LittleEndian(header);
-        if (length is 0 or > MaxFrameLength)
+        var max = header[HeaderSize] == (byte)MessageType.Clipboard ? MaxClipboardFrameLength : MaxFrameLength;
+        if (length == 0 || length > max)
             throw new ProtocolException($"Invalid frame length {length}.");
         return (int)length;
     }
+
+    /// <summary>Size of the complete frame <see cref="Write"/> produces for <paramref name="message"/> (Clipboard is the only large one).</summary>
+    public static int GetFrameSize(ClipboardMessage message) => HeaderSize + 1 + Encoding.UTF8.GetByteCount(message.Text);
 
     /// <summary>Decodes a frame body (type + payload). Throws <see cref="ProtocolException"/> on anything invalid.</summary>
     public static Message Read(ReadOnlySpan<byte> body)
@@ -175,6 +198,7 @@ public static class Protocol
                 BinaryPrimitives.ReadInt16LittleEndian(Exact(payload, 3, "MouseWheel")),
                 ReadFlag(payload[2], "wheel direction")),
             MessageType.Key => ReadKey(Exact(payload, 5, "Key")),
+            MessageType.Clipboard => ReadClipboard(payload),
             var type => throw new ProtocolException($"Unknown message type 0x{(byte)type:X2}."),
         };
     }
@@ -334,6 +358,29 @@ public static class Protocol
             throw new ProtocolException($"Invalid key flags {flags}.");
 
         return new KeyMessage(vk, scan, (flags & KeyUpFlag) != 0, (flags & KeyExtendedFlag) != 0);
+    }
+
+    private static int WriteClipboard(ClipboardMessage message, Span<byte> payload)
+    {
+        var length = Encoding.UTF8.GetByteCount(message.Text);
+        if (length is 0 or > MaxClipboardBytes)
+            throw new ArgumentException($"Clipboard text must be 1 to {MaxClipboardBytes} UTF-8 bytes.", nameof(message));
+        return Encoding.UTF8.GetBytes(message.Text, payload);
+    }
+
+    private static ClipboardMessage ReadClipboard(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length is 0 or > MaxClipboardBytes)
+            throw new ProtocolException($"Clipboard text must be 1 to {MaxClipboardBytes} bytes, got {payload.Length}.");
+
+        try
+        {
+            return new ClipboardMessage(StrictUtf8.GetString(payload));
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new ProtocolException("Clipboard text is not valid UTF-8.");
+        }
     }
 
     private static bool ReadFlag(byte value, string name) => value switch

@@ -29,6 +29,7 @@ public sealed class ProtocolTests
         new KeyMessage(0x41, 0x1E, Up: false, Extended: false),
         new KeyMessage(0xA3, 0x1D, Up: true, Extended: true),
         new KeyMessage(0xE8, 0, Up: true, Extended: false),
+        new ClipboardMessage("héllo\r\n\tworld 🙂"),
     ];
 
     [Theory]
@@ -66,15 +67,57 @@ public sealed class ProtocolTests
     }
 
     [Theory]
-    [InlineData(0u)]
-    [InlineData(Protocol.MaxFrameLength + 1u)]
-    [InlineData(uint.MaxValue)]
-    public void ReadLength_RejectsInvalidLengths(uint length)
+    [InlineData(0u, MessageType.Key)]
+    [InlineData(Protocol.MaxFrameLength + 1u, MessageType.Key)]
+    [InlineData(Protocol.MaxFrameLength + 1u, MessageType.ScreenInfo)]
+    [InlineData(uint.MaxValue, MessageType.Key)]
+    [InlineData(0u, MessageType.Clipboard)]
+    [InlineData(Protocol.MaxClipboardFrameLength + 1u, MessageType.Clipboard)]
+    [InlineData(uint.MaxValue, MessageType.Clipboard)]
+    public void ReadLength_RejectsInvalidLengths(uint length, MessageType type)
     {
-        var header = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(header, length);
+        Assert.Throws<ProtocolException>(() => Protocol.ReadLength(Header(length, type)));
+    }
 
-        Assert.Throws<ProtocolException>(() => Protocol.ReadLength(header));
+    [Fact]
+    public void ReadLength_OnlyClipboardMayExceedTheRegularLimit()
+    {
+        Assert.Equal(Protocol.MaxClipboardFrameLength, Protocol.ReadLength(Header(Protocol.MaxClipboardFrameLength, MessageType.Clipboard)));
+        Assert.Equal(Protocol.MaxFrameLength, Protocol.ReadLength(Header(Protocol.MaxFrameLength, MessageType.Key)));
+    }
+
+    [Fact]
+    public void Clipboard_LargestText_RoundTrips()
+    {
+        var text = string.Concat(Enumerable.Repeat("é", Protocol.MaxClipboardBytes / 2)); // exactly 1 MB of UTF-8
+        var message = new ClipboardMessage(text);
+        var buffer = new byte[Protocol.GetFrameSize(message)];
+
+        var written = Protocol.Write(message, buffer);
+
+        Assert.Equal(buffer.Length, written);
+        var length = Protocol.ReadLength(buffer);
+        Assert.Equal(Protocol.MaxClipboardFrameLength, length);
+        Assert.Equal(message, Protocol.Read(buffer.AsSpan(Protocol.HeaderSize, length)));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)] // stands for one byte over the limit
+    public void Clipboard_EmptyOrTooLongText_IsNotWritten(string? text)
+    {
+        var message = new ClipboardMessage(text ?? new string('x', Protocol.MaxClipboardBytes + 1));
+        var buffer = new byte[Protocol.MaxClipboardFrameLength + 16];
+
+        Assert.Throws<ArgumentException>(() => Protocol.Write(message, buffer));
+    }
+
+    private static byte[] Header(uint length, MessageType type)
+    {
+        var header = new byte[Protocol.FrameHeaderSize];
+        BinaryPrimitives.WriteUInt32LittleEndian(header, length);
+        header[Protocol.HeaderSize] = (byte)type;
+        return header;
     }
 
     [Theory]
@@ -86,7 +129,7 @@ public sealed class ProtocolTests
     [InlineData(new byte[] { (byte)MessageType.Reject, 1, 1 })]        // trailing byte
     [InlineData(new byte[] { (byte)MessageType.PairConfirm, 0 })]      // unexpected payload
     [InlineData(new byte[] { (byte)MessageType.Hello, 1 })]            // truncated version
-    [InlineData(new byte[] { (byte)MessageType.Hello, 2, 0, 1, 2 })]   // truncated v2 (current) Hello
+    [InlineData(new byte[] { (byte)MessageType.Hello, 3, 0, 1, 2 })]   // truncated v3 (current) Hello
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo })]          // missing count
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 0 })]       // zero monitors
     [InlineData(new byte[] { (byte)MessageType.ScreenInfo, 17 })]      // too many monitors
@@ -105,6 +148,9 @@ public sealed class ProtocolTests
     [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 1, 0x1E, 0, 0 })]    // virtual key > 255
     [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 0, 0x00, 1, 0 })]    // scan code > 0xFF
     [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 0, 0x1E, 0, 4 })]    // unknown flag
+    [InlineData(new byte[] { (byte)MessageType.Clipboard })]                  // empty clipboard text
+    [InlineData(new byte[] { (byte)MessageType.Clipboard, 0x41, 0xC3 })]      // clipboard: truncated UTF-8
+    [InlineData(new byte[] { (byte)MessageType.Clipboard, 0xFF })]            // clipboard: invalid UTF-8
     public void Read_RejectsMalformedBodies(byte[] body)
     {
         Assert.Throws<ProtocolException>(() => Protocol.Read(body));

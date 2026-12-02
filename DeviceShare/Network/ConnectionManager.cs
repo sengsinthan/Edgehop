@@ -42,6 +42,9 @@ public sealed class ConnectionManager : IAsyncDisposable
     private PeerConnection[] _ready = [];
     private readonly HashSet<Guid> _blocked = [];
 
+    // Client: cancelled by RetryNow to cut the reconnect wait short (replaced each time; no timers, so never disposed).
+    private CancellationTokenSource _retryNow = new();
+
     private ConnectionState _state = ConnectionState.Disconnected;
     private string? _message;
     private DateTime? _retryAtUtc;
@@ -68,6 +71,9 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     /// <summary>Server: a client is Ready (and placed in the layout if it wasn't). Carries its device ID.</summary>
     public event Action<Guid>? PeerReady;
+
+    /// <summary>Clipboard text from a connected peer (raised on its read thread). Carries the sender's device ID.</summary>
+    public event Action<Guid, string>? ClipboardReceived;
 
     public ConnectionStatus Status
     {
@@ -141,6 +147,46 @@ public sealed class ConnectionManager : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    /// <summary>
+    /// Client: if waiting to reconnect, try now and start the backoff over (the network came back,
+    /// or the computer woke up). Does nothing otherwise. Safe from any thread.
+    /// </summary>
+    public void RetryNow()
+    {
+        CancellationTokenSource wake;
+        lock (_sync)
+        {
+            wake = _retryNow;
+            _retryNow = new CancellationTokenSource();
+        }
+
+        wake.Cancel();
+    }
+
+    /// <summary>
+    /// Sends clipboard text. Server: to every connected client except <paramref name="except"/>
+    /// (the one it came from). Client: to the server. Text must be 1 byte to 1 MB of UTF-8.
+    /// </summary>
+    public void SendClipboard(string text, Guid except = default)
+    {
+        var message = new ClipboardMessage(text);
+        if (_configuration.Config.Role == DeviceRole.Server)
+        {
+            foreach (var peer in Volatile.Read(ref _ready))
+            {
+                if (peer.PeerDeviceId != except)
+                    peer.TrySend(message);
+            }
+        }
+        else
+        {
+            PeerConnection? active;
+            lock (_sync)
+                active = _active;
+            active?.TrySend(message);
+        }
+    }
 
     /// <summary>Server: accept a new, unpaired device for the next 2 minutes.</summary>
     public void OpenPairingWindow()
@@ -420,6 +466,8 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     internal void OnInputReceived(Message message) => InputReceived?.Invoke(message);
 
+    internal void OnClipboardReceived(PeerConnection peer, string text) => ClipboardReceived?.Invoke(peer.PeerDeviceId, text);
+
     private void StartLoop(Func<CancellationToken, Task> loop)
     {
         var cts = new CancellationTokenSource();
@@ -532,11 +580,21 @@ public sealed class ConnectionManager : IAsyncDisposable
             var delay = ReconnectDelays[Math.Min(attempt, ReconnectDelays.Length - 1)];
             attempt++;
             Log.Info($"Reconnecting to {address} in {delay.TotalSeconds:0} s: {failure}");
+
+            CancellationTokenSource wake;
+            lock (_sync)
+                wake = _retryNow;
             SetState(ConnectionState.Reconnecting, failure, DateTime.UtcNow + delay);
 
             try
             {
-                await Task.Delay(delay, ct);
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, wake.Token);
+                await Task.Delay(delay, wait.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Log.Info("Retrying now (network changed or the computer woke up).");
+                attempt = 0;
             }
             catch (OperationCanceledException)
             {

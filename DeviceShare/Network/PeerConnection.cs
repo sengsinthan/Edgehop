@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -40,6 +41,7 @@ public sealed class PeerConnection
     private readonly ConnectionManager _owner;
     private readonly Channel<Message> _outgoing = Channel.CreateUnbounded<Message>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _cts = new();
+    private readonly byte[] _header = new byte[Protocol.FrameHeaderSize];
     private readonly byte[] _readBuffer = new byte[Protocol.MaxFrameLength];
     private readonly Lock _sync = new();
 
@@ -450,6 +452,10 @@ public sealed class PeerConnection
                     _owner.OnInputReceived(message);
                     break;
 
+                case ClipboardMessage clipboard when _state == PeerState.Ready:
+                    _owner.OnClipboardReceived(this, clipboard.Text);
+                    break;
+
                 default:
                     throw new ProtocolException($"Unexpected {message.Type} while {_state}.");
             }
@@ -481,20 +487,45 @@ public sealed class PeerConnection
                         pendingMove = null;
                     }
 
+                    if (message is ClipboardMessage clipboard)
+                    {
+                        // Too big for the batch buffer: send what's batched, then the text on its own.
+                        await _ssl!.WriteAsync(buffer.AsMemory(0, used), ct);
+                        used = 0;
+                        await WriteLargeAsync(clipboard, ct);
+                        continue;
+                    }
+
                     used += Protocol.Write(message, buffer.AsSpan(used));
                 }
 
                 if (pendingMove is not null)
                     used += Protocol.Write(pendingMove, buffer.AsSpan(used));
 
-                await _ssl!.WriteAsync(buffer.AsMemory(0, used), ct);
-                await _ssl.FlushAsync(ct);
+                if (used > 0)
+                    await _ssl!.WriteAsync(buffer.AsMemory(0, used), ct);
+                await _ssl!.FlushAsync(ct);
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
         {
             Close("Connection lost.");
+        }
+    }
+
+    private async Task WriteLargeAsync(ClipboardMessage message, CancellationToken ct)
+    {
+        var size = Protocol.GetFrameSize(message);
+        var frame = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            var written = Protocol.Write(message, frame);
+            await _ssl!.WriteAsync(frame.AsMemory(0, written), ct);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(frame);
         }
     }
 
@@ -533,12 +564,28 @@ public sealed class PeerConnection
 
     private async Task<Message> ReadMessageAsync(CancellationToken ct)
     {
-        await _ssl!.ReadExactlyAsync(_readBuffer.AsMemory(0, Protocol.HeaderSize), ct);
-        var length = Protocol.ReadLength(_readBuffer);
-        await _ssl.ReadExactlyAsync(_readBuffer.AsMemory(0, length), ct);
+        // Length and type first: only a Clipboard frame may be larger than the regular buffer, and
+        // only once both computers trust each other, so a stranger can't make us allocate 1 MB.
+        await _ssl!.ReadExactlyAsync(_header.AsMemory(), ct);
+        var length = Protocol.ReadLength(_header);
+        var type = _header[Protocol.HeaderSize];
+        if (length > _readBuffer.Length && _state != PeerState.Ready)
+            throw new ProtocolException($"Unexpected {(MessageType)type} while {_state}.");
 
-        Interlocked.Exchange(ref _lastReceivedTicks, Environment.TickCount64);
-        return Protocol.Read(_readBuffer.AsSpan(0, length));
+        var buffer = length <= _readBuffer.Length ? _readBuffer : ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            buffer[0] = type;
+            await _ssl.ReadExactlyAsync(buffer.AsMemory(1, length - 1), ct);
+
+            Interlocked.Exchange(ref _lastReceivedTicks, Environment.TickCount64);
+            return Protocol.Read(buffer.AsSpan(0, length));
+        }
+        finally
+        {
+            if (buffer != _readBuffer)
+                ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private void UpdateLatency(long sentTimestamp)

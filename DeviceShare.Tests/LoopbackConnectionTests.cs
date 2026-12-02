@@ -313,6 +313,90 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         Assert.Equal("client", server.Connections.Status.PeerName); // the first pairing goes on
     }
 
+    // ---- Phase 6: clipboard, reconnect ----
+
+    [Fact]
+    public async Task Clipboard_TravelsBothWays_WithTheSendersId()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var serverId = server.Configuration.Config.DeviceId;
+        var clientId = client.Configuration.Config.DeviceId;
+        var atClient = new TaskCompletionSource<(Guid, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var atServer = new TaskCompletionSource<(Guid, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (from, text) => atClient.TrySetResult((from, text));
+        server.Connections.ClipboardReceived += (from, text) => atServer.TrySetResult((from, text));
+
+        server.Connections.SendClipboard("from the server");
+        client.Connections.SendClipboard("from the client ✓");
+
+        Assert.Equal((serverId, "from the server"), await atClient.Task.WaitAsync(WaitTimeout));
+        Assert.Equal((clientId, "from the client ✓"), await atServer.Task.WaitAsync(WaitTimeout));
+    }
+
+    [Fact]
+    public async Task Clipboard_1MB_ArrivesWhole_AndInputBehindItStillFlows()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var clientId = client.Configuration.Config.DeviceId;
+        await WaitFor(server, _ => server.Connections.IsClientReachable(clientId));
+        var text = string.Concat(Enumerable.Repeat("ab€", Protocol.MaxClipboardBytes / 5)); // just under 1 MB of UTF-8
+        var gotText = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gotLeave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (_, t) => gotText.TrySetResult(t);
+        client.Connections.InputReceived += m =>
+        {
+            if (m is LeaveMessage)
+                gotLeave.TrySetResult();
+        };
+
+        server.Connections.SendClipboard(text);
+        server.Connections.TrySendInput(clientId, new LeaveMessage());
+
+        Assert.Equal(text, await gotText.Task.WaitAsync(WaitTimeout));
+        await gotLeave.Task.WaitAsync(WaitTimeout);
+        Assert.Equal(ConnectionState.Connected, client.Connections.Status.State);
+    }
+
+    [Fact]
+    public async Task Clipboard_FromTheServer_SkipsTheClientItCameFrom()
+    {
+        var (server, first) = await PairAndConnectAsync();
+        var second = await PairAnotherClientAsync(server, _secondClientDir, "second");
+        await WaitFor(server, s => s.ConnectedPeers.Count == 2);
+        var firstGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.Connections.ClipboardReceived += (_, t) => firstGot.TrySetResult(t);
+        second.Connections.ClipboardReceived += (_, t) => secondGot.TrySetResult(t);
+
+        server.Connections.SendClipboard("relayed", except: first.Configuration.Config.DeviceId);
+        server.Connections.SendClipboard("to all");
+
+        Assert.Equal("relayed", await secondGot.Task.WaitAsync(WaitTimeout));
+        Assert.Equal("to all", await firstGot.Task.WaitAsync(WaitTimeout)); // the first text never reached it
+    }
+
+    [Fact]
+    public async Task RetryNow_CutsTheReconnectWaitShort()
+    {
+        var server = StartNode(_serverDir, DeviceRole.Server);
+        await WaitFor(server, s => s.State == ConnectionState.Listening);
+        await server.Connections.StopAsync(); // nothing listens: every attempt fails at once
+
+        var client = StartNode(_clientDir, DeviceRole.Client);
+        await client.Connections.ConnectAsync(ServerAddress);
+        // Two failures in: the next wait is 5 s.
+        var waiting = await WaitFor(client, s => s is { State: ConnectionState.Reconnecting, RetryAtUtc: { } at } && at - DateTime.UtcNow > TimeSpan.FromSeconds(3));
+
+        server.Connections.Start();
+        await WaitFor(server, s => s.State == ConnectionState.Listening);
+        server.Connections.OpenPairingWindow();
+        client.Connections.RetryNow();
+
+        // Reaching the server at all proves the retry happened before the 5 s wait was over.
+        await WaitFor(client, s => s.State == ConnectionState.Pairing)
+            .WaitAsync(waiting.RetryAtUtc!.Value - DateTime.UtcNow - TimeSpan.FromSeconds(1));
+    }
+
     private async Task<Node> PairAnotherClientAsync(Node server, TempDirectory dir, string name)
     {
         server.Connections.OpenPairingWindow();
