@@ -1,0 +1,389 @@
+# DeviceShare: Development Plan
+
+Companion to [app-spec.md](app-spec.md). This document covers the pre-implementation deliverables required by spec §8 (analysis, architecture, protocol, Windows API limitations, project structure, risks, roadmap) and breaks each phase into tasks with exit criteria.
+
+---
+
+## 1. Requirements Analysis
+
+**Core problem:** one machine (the server) owns the physical mouse and keyboard. It must decide, per input event and within microseconds, whether that event belongs to itself or to a remote machine (a client). If the event belongs to a client, it must suppress it locally and forward it with low latency over an encrypted, authenticated connection.
+
+**MVP scope (Phases 1–4):** one server, one client, client placed on one edge, mouse and keyboard forwarding, edge switching, no stuck keys, emergency hotkey.
+
+**Explicitly deferred:** 3+ computers, discovery, drag-and-drop layout editor (Phase 5), clipboard, tray, autostart, latency UI (Phase 6).
+
+**Explicitly out of scope:** IME/layout translation, file drag-and-drop between computers, secure desktop / lock screen / Ctrl+Alt+Del injection, internet (non-LAN) connections, IPv6 (MVP is IPv4 only).
+
+**Non-functional targets:**
+
+| Target | Value |
+|---|---|
+| Added input latency (wired LAN) | < 5 ms |
+| Idle CPU | ~0% |
+| CPU while forwarding | < 2% of one core |
+| Memory | < 100 MB working set |
+| Hook callback duration | < 1 ms, never blocks |
+
+---
+
+## 2. Architecture
+
+### 2.1 Topology
+
+A star topology. The **server** has the physical devices, runs the hooks, owns the layout, and makes every switching decision. **Clients** only listen, inject input, and report their screen geometry. Clients never install input hooks, so a feedback loop on a client is structurally impossible.
+
+```
+            ┌──────────────── Server (Computer A) ────────────────┐
+ physical   │ InputCapture ──► ScreenManager ──► ConnectionManager │══ TLS/TCP ══╗
+ mouse/kbd ─►  (LL hooks)      (edges, virtual    (framing, heart- │             ║
+            │                   cursor, mapping)   beat, reconnect)│             ║
+            └──────────────────────────────────────────────────────┘             ║
+                                                                                 ║
+            ┌──────────────── Client (Computer B) ────────────────┐              ║
+            │ ConnectionManager ──► InputInjector (SendInput)      │◄════════════╝
+            │        ▲                                            │
+            │        └── ScreenInfo (monitor rects) ──► server     │
+            └──────────────────────────────────────────────────────┘
+```
+
+The role (server or client) is chosen in the UI and stored in config. The **client connects to the server**: the server listens and the client owns reconnection. This keeps the server simple.
+
+### 2.2 Components (plain classes)
+
+| Class | Responsibility | Runs on |
+|---|---|---|
+| `InputCapture` | Installs `WH_MOUSE_LL` / `WH_KEYBOARD_LL`. Decides to suppress or pass through via a mode flag. Turns raw events into `InputEvent` and enqueues them. Detects the emergency hotkey. | Dedicated hook thread with a message loop |
+| `InputInjector` | Turns received messages into `SendInput`. Tracks pressed keys and buttons, and releases them all on `Leave`, `ReleaseAll`, or disconnect. | Connection read loop |
+| `ScreenManager` | Monitor enumeration, layout links, edge detection with a dwell timer, coordinate mapping, and the server's **virtual cursor** on the active client. Pure logic, unit tested. | Called from the hook thread (cheap, no I/O) |
+| `ConnectionManager` | TCP listener or connector, `SslStream`, framing, handshake, pairing, heartbeat, reconnect with backoff, send queue with mouse-move coalescing. | async I/O |
+| `DeviceDiscovery` | UDP broadcast announce and listen (Phase 5). | async I/O |
+| `ConfigurationManager` | Loads and saves `config.json`. Owns the device ID and paired devices. | any |
+| `CertificateStore` (small helper) | Creates and loads the device's self-signed certificate. Computes fingerprints and the pairing code. | any |
+| `Log` (small static helper) | Rolling file log. | any |
+
+### 2.3 Threading Model
+
+```
+Hook thread  ──(cheap state machine, decides suppress)──► Channel<Message> ──► Send loop (async) ──► SslStream
+                                                                                     ▲
+                                                               coalesce MouseMove ───┘
+
+Read loop (async) ──► validate ──► InputInjector.SendInput   (client)
+                  └──► Pong / ScreenInfo / state            (server)
+
+UI thread (WPF Dispatcher) ◄── status events (marshalled via Dispatcher.InvokeAsync)
+```
+
+Rules:
+- The hook callback reads `volatile` mode state and runs `ScreenManager` math. It only *writes* to an unbounded `Channel` (`TryWrite`). There is no network, logging, locking, or UI work in the callback.
+- The send loop drains everything available. When several `MouseMove` messages are queued, only the last is sent. This is safe because positions are absolute.
+- One connection = one read loop and one send loop.
+
+### 2.4 Mouse Model (why coordinates alone aren't enough)
+
+When control is on a client:
+1. The server **parks** its real cursor at the centre of its primary monitor (`SetCursorPos`) and suppresses all mouse events (the hook returns `1`).
+2. Each suppressed move gives `pt` (the position the cursor *would* move to, after the server's pointer acceleration). `delta = pt - parkPoint`.
+3. The server applies `delta` to a **virtual cursor** in the client's pixel space, clamped to the client's monitors (from `ScreenInfo`). Non-rectangular monitor layouts are clamped to the nearest monitor.
+4. The server sends the **absolute** virtual-cursor position. The client injects it with `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` (normalized 0–65535).
+5. Because the server knows exactly where the virtual cursor is, it detects the **return edge itself**. The client never decides when to switch.
+
+Benefits: no drift, acceleration is applied once (on the server), the client feels identical to local use, and switching logic lives in one place.
+
+### 2.5 Keyboard Model
+
+- Forward `vkCode`, `scanCode`, and the extended flag. The client injects with `KEYEVENTF_SCANCODE` (plus `KEYEVENTF_EXTENDEDKEY` when needed), and falls back to the virtual-key code when the scan code is 0.
+- **Key routing table** on the server: a key-up always goes to the machine that received the matching key-down, even if control switched in between. This prevents stuck keys on either side.
+- The server suppresses Win, Alt+Tab, Ctrl+Esc, and similar keys while remote, so they act on the client. Ctrl+Alt+Del and Win+L cannot be intercepted (see §4).
+
+---
+
+## 3. Communication Protocol
+
+### 3.1 Transport
+
+- TCP, default port **24850** (configurable). IPv4. `NoDelay = true`.
+- TLS 1.3 (1.2 minimum) via `SslStream`, **mutual**: the server requires a client certificate.
+- The TLS layer accepts any certificate. The **pin check happens right after the handshake**, before any message other than `Hello`/`PairConfirm` is accepted.
+- Fingerprint = SHA-256 of the certificate's DER bytes (not the SHA-1 `Thumbprint` property).
+- Reject connections from non-private source addresses (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8).
+
+### 3.2 Framing
+
+```
+┌────────────┬──────────┬───────────────────┐
+│ length u32 │ type u8  │ payload (length-1) │   little-endian
+└────────────┴──────────┴───────────────────┘
+```
+
+- `length` covers type + payload. Max 64 KB for every type except `Clipboard` (1 MB).
+- Encode and decode with `BinaryPrimitives`. Zero-allocation reads into a pooled buffer.
+
+### 3.3 Messages (protocol version 1)
+
+| Type | Name | Direction | Payload | Valid in state |
+|---|---|---|---|---|
+| 0x01 | Hello | both | version u16, deviceId Guid(16), role u8, peerPinned u8, nameLen u8, name UTF-8 (≤ 64 B) | Handshake |
+| 0x02 | Reject | both | reason u8 (Version, NotPaired, Role, PairingCancelled, Busy) then close | any |
+| 0x03 | PairConfirm | both | none | Pairing |
+| 0x04 | Ping | both | timestamp u64 | Ready |
+| 0x05 | Pong | both | echoed timestamp u64 | Ready |
+| 0x06 | ScreenInfo | client→server | count u8 (1–16), then x, y, w, h i32 per monitor | Ready |
+| 0x10 | Enter | server→client | x, y i32 (client pixels) | Ready |
+| 0x11 | Leave | server→client | none | Ready |
+| 0x20 | MouseMove | server→client | x, y i32 (absolute, client pixels) | Ready |
+| 0x21 | MouseButton | server→client | button u8 (L, R, M, X1, X2), down u8 | Ready |
+| 0x22 | MouseWheel | server→client | delta i16, horizontal u8 | Ready |
+| 0x30 | Key | server→client | vk u16, scan u16, flags u8 (bit0 up, bit1 extended) | Ready |
+| 0x31 | ReleaseAll | server→client | none | Ready |
+| 0x40 | Clipboard | both | UTF-8 text (≤ 1 MB) | Ready (Phase 6) |
+
+### 3.4 Connection State Machine
+
+```
+TCP connect ─► TLS handshake ─► Hello exchange (5 s timeout)
+                                   │
+          version mismatch / role conflict ──► Reject, close
+                                   │
+          both peerPinned=1 ──────────────────► Ready
+          otherwise, server in pairing window ► Pairing ─► both PairConfirm ─► pin + save ─► Ready
+          otherwise ──────────────────────────► Reject(NotPaired), close
+```
+
+- **Pairing code:** `SHA-256(sort(fpServer, fpClient))` → first 4 bytes mod 1,000,000 → 6 digits, shown on both screens.
+- The server's pairing window opens only when the user clicks **"Pair new device"** and closes after 2 minutes. Unknown devices can't trigger prompts otherwise.
+- **Validation:** an unknown type, an oversize frame, a payload length that doesn't match the type, an out-of-range enum, a message in the wrong state, or an input message from a client all **close the connection** and are logged.
+- **Heartbeat:** a Ping every 1 s. 3 s with no traffic means the connection is dead. Round-trip time feeds the latency indicator (Phase 6).
+- **Reconnect** (client): backoff of 1 s, 2 s, 5 s, then 10 s repeating, to the last known server address.
+
+---
+
+## 4. Windows API Limitations
+
+| Limitation | Impact | Handling |
+|---|---|---|
+| **Hook timeout** (`LowLevelHooksTimeout`, ~1 s). Windows 7+ silently removes slow hooks. | All capture stops with no error. | Callback does no I/O (see §2.3). Optional watchdog: if no hook events while the mouse moves, reinstall. |
+| **UIPI on the server:** non-elevated LL hooks may not receive input while an elevated window has focus. | Capture pauses over admin windows. | Documented limitation. Optional "Run as administrator". |
+| **UIPI on the client:** `SendInput` into elevated windows is silently dropped (the return value doesn't show it). | Can't type into admin apps on the client. | Documented. Optional "Run as administrator" on the client. |
+| **Secure desktop** (UAC prompt, lock screen, Ctrl+Alt+Del). Hooks and `SendInput` don't operate there. | No control on those screens. | By design. On a session lock or secure-desktop switch (`WTSRegisterSessionNotification`), the server forces local mode and sends `ReleaseAll`. |
+| **Ctrl+Alt+Del and Win+L** can't be blocked by hooks. | Pressed while remote, they act on the **server**. | Documented. Win+L locks the server, which triggers the session-lock handling above. |
+| **`MOUSEEVENTF_ABSOLUTE` normalization** rounds to 0–65535. | Off-by-one pixel, cursor can't reach the last pixel or edge. | Correct rounding formula. Unit-tested. Clamp inside bounds. |
+| **DPI virtualization:** without Per-Monitor V2, coordinates are scaled. | Wrong edges and mapping. | PMv2 in `app.manifest`. All geometry in physical pixels. |
+| **SChannel + ephemeral keys:** `SslStream` on Windows fails with an in-memory-only private key. | TLS handshake error. | Persist the certificate (export/import PFX with `PersistKeySet`, or the CurrentUser\My store). |
+| **Session 0:** services can't hook or inject desktop input. | | Normal desktop app only (spec §2). |
+| **SetCursorPos** while parking may produce a synthetic move. | A fake delta. | Ignore moves whose `pt` equals the park point right after a warp. Verify in Phase 2. |
+| **Pinned cursor visible on server** while remote. | Cosmetic. The cursor sits at the centre of the server's screen. | Accept for MVP. Revisit later (polish). |
+
+---
+
+## 5. Project Structure
+
+```
+DeviceShare.slnx
+DeviceShare/                         WPF app, net11.0-windows
+  App.xaml(.cs)                      startup, single-instance, global exception log
+  MainWindow.xaml(.cs)               dashboard
+  app.manifest                       PerMonitorV2, asInvoker
+  Input/
+    NativeMethods.cs                 P/Invoke (LibraryImport): hooks, SendInput, monitors, cursor
+    InputCapture.cs
+    InputInjector.cs
+    InputEvent.cs                    small structs / enums
+  Network/
+    ConnectionManager.cs             listener/connector, reconnect, connection list
+    PeerConnection.cs                one TLS connection: handshake, read/send loops, heartbeat
+    Protocol.cs                      message types, encode/decode, validation
+    DeviceDiscovery.cs               (Phase 5)
+  Security/
+    CertificateStore.cs              self-signed cert, fingerprint, pairing code
+  Screens/
+    ScreenManager.cs                 layout, edges, dwell, mapping, virtual cursor
+    MonitorInfo.cs
+  Config/
+    ConfigurationManager.cs
+    AppConfig.cs                     JSON model
+  Logging/
+    Log.cs
+  UI/                                pairing dialog, layout editor, settings (added per phase)
+DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceShare
+  ProtocolTests.cs
+  ScreenManagerTests.cs
+  CertificateStoreTests.cs
+```
+
+**Data locations**
+- Config: `%AppData%\DeviceShare\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress}`, layout links, settings).
+- Certificate: `%AppData%\DeviceShare\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
+- Logs: `%LocalAppData%\DeviceShare\logs\yyyyMMdd.log`, 7 days kept.
+
+**Dependencies:** none beyond the BCL for the app. xUnit for tests.
+
+---
+
+## 6. Technical Risks
+
+| # | Risk | Likelihood | Mitigation |
+|---|---|---|---|
+| R1 | **Edge detection:** when the cursor is pinned at the screen edge, `pt` may be clamped, so the push direction is unclear. | High | Treat "cursor on the edge pixel and still receiving move events for ≥ dwell ms" as a push. Prototype early in Phase 4. Unit-test the geometry. |
+| R2 | **Multi-monitor edges:** an edge between two local monitors must not switch. Non-rectangular layouts. | Medium | An edge counts only when no local monitor contains the neighbouring pixel. Table-driven tests with real layouts. |
+| R3 | **Stuck keys/buttons** across switch, disconnect, lock, or crash. | High | Key routing table, `ReleaseAll` on Leave/disconnect/lock, client releases on its own when the heartbeat times out, no switching while a button is held. |
+| R4 | **Hook removed** due to a slow callback or GC'd delegate. | Medium | Delegate held in a static field. No I/O in the callback. Watchdog/reinstall. Log hook (re)installs. |
+| R5 | **Losing control** (input suppressed, client unreachable). | Medium | Emergency hotkey from Phase 2. Disconnect forces local mode. Heartbeat timeout forces local mode. |
+| R6 | **Injection blocked silently** by UIPI. | Certain (in some cases) | Document. Optional elevation. Log the foreground window's integrity level when injection seems ineffective (diagnostics only). |
+| R7 | **Latency spikes** from Nagle, GC, or a queue backlog. | Low | `NoDelay`, move coalescing, struct messages, pooled buffers, `GCSettings.LatencyMode = SustainedLowLatency` if needed. |
+| R8 | **Pairing-code collision** (a MITM grinding certificates to match 6 digits). | Low on a LAN | Accept for v1. Possible upgrade: a commitment-based code (as in Bluetooth numeric comparison). |
+| R9 | **Client-local mouse** moved while controlled leaves the server's virtual cursor out of sync. | Medium | The next server move snaps it back (absolute positioning). Documented. |
+| R10 | **Firewall** blocks incoming connections on the server. | High on first run | Document the prompt. Show the listening port and addresses in the UI. Clear error on the client. |
+
+---
+
+## 7. Roadmap
+
+| Phase | Goal | Exit criteria (summary) |
+|---|---|---|
+| 0 | Skeleton | App and tests build. Config, log, and certificate created on first run. |
+| 1 | Secure connectivity | Two PCs pair, connect over TLS, show status, reconnect. |
+| 2 | Mouse sharing | Hotkey toggles control. Mouse moves, clicks, and scrolls on the client. Emergency hotkey works. |
+| 3 | Keyboard sharing | Typing and shortcuts work. No stuck keys on any switch or disconnect. |
+| 4 | Edge switching | **MVP:** the right edge goes to the client and the left edge returns, with mapping, dwell, and corners. |
+| 5 | Device management | Discovery, 3+ computers, drag-and-drop layout, pair/unpair, remembered devices. |
+| 6 | Extras | Clipboard, disable hotkey, latency, autostart, tray, robust reconnect. |
+
+Each phase ends with: build passes, unit tests pass, the manual two-PC checklist passes, a summary of what was implemented and its limitations, then **wait for confirmation**.
+
+---
+
+## 8. Phases in Detail
+
+### Phase 0: Skeleton
+
+Tasks:
+- [ ] `app.manifest` with PerMonitorV2. Single-instance guard (named mutex).
+- [ ] `Log` static helper. Global exception handlers (`DispatcherUnhandledException`, `AppDomain`, `TaskScheduler`) log to file.
+- [ ] `ConfigurationManager` + `AppConfig`: generate deviceId on first run, default displayName = hostname, default port 24850.
+- [ ] `CertificateStore`: create an ECDSA P-256 self-signed certificate (10-year validity), persist as PFX with a DPAPI-protected password, load it on start, expose the SHA-256 fingerprint.
+- [ ] `DeviceShare.Tests` project added to the solution.
+
+Exit: `dotnet build` and `dotnet test` succeed. First run creates config, certificate, and log. Second run reuses them.
+
+### Phase 1: Basic Connectivity (secure)
+
+Tasks:
+- [ ] `Protocol`: frame encode/decode, Hello/Reject/PairConfirm/Ping/Pong, validation rules.
+- [ ] `PeerConnection`: TLS (mutual) → Hello → state machine (§3.4), read loop, send loop over a `Channel`, heartbeat, timeouts.
+- [ ] `ConnectionManager` (server): `TcpListener`, private-address check, one active client for now (`Reject(Busy)` for others), pairing window.
+- [ ] `ConnectionManager` (client): connect by IP:port, reconnect with backoff, remembers the last address.
+- [ ] Pairing: compute the code, show the pairing dialog on both sides, both confirm, store `{id, name, certSha256}`.
+- [ ] UI (MainWindow):
+  - This computer: name, short device ID, short fingerprint, role selector (Server / Client).
+  - Server: listening port and local IPv4 addresses, "Pair new device" button, connected-client status.
+  - Client: IP:port box, Connect/Disconnect, status (Disconnected / Connecting / Pairing / Connected / Reconnecting in N s).
+- [ ] Unit tests: frame round-trip for every message, oversize/truncated/unknown frames rejected, pairing code is deterministic and order-independent.
+
+Two-PC test checklist:
+1. PC-A Server, PC-B Client. Allow the firewall prompt on PC-A.
+2. PC-B: enter PC-A's IP → Connect. It's rejected (NotPaired) with a clear message.
+3. PC-A: "Pair new device". PC-B: Connect. Both show the **same** 6-digit code → confirm on both → Connected.
+4. Restart both apps → they reconnect automatically **without** pairing.
+5. Unplug PC-A's network cable for 10 s → PC-B shows Reconnecting → plug back in → Connected within about 10 s.
+6. Delete PC-A's config → PC-B is rejected and asked to pair again.
+7. Check the log files on both PCs for the handshake and pairing entries.
+
+### Phase 2: Mouse Sharing
+
+Tasks:
+- [ ] `NativeMethods`: `SetWindowsHookEx`, `CallNextHookEx`, `GetMessage`, `SendInput`, `SetCursorPos`, `GetCursorPos`, monitor enumeration.
+- [ ] `InputCapture`: hook thread with a message loop. Mouse hook only. Mode flag `Local` / `Remote`. Ignore injected events (`LLMHF_INJECTED` + `dwExtraInfo` marker).
+- [ ] Client sends `ScreenInfo` on connect and on `WM_DISPLAYCHANGE`.
+- [ ] `ScreenManager`: virtual cursor in client space, clamped to the client's monitors.
+- [ ] Park/delta logic (§2.4). Synthetic-move filter after a warp.
+- [ ] Messages: Enter, Leave, MouseMove, MouseButton, MouseWheel (vertical and horizontal). Send-loop move coalescing.
+- [ ] `InputInjector` (client): absolute move with correct normalization, buttons, wheel. Tracks pressed buttons and releases them on Leave/disconnect/heartbeat timeout.
+- [ ] **Temporary dev switch:** a hotkey (Ctrl+Alt+Shift+→ / ←) toggles control. Edges arrive in Phase 4.
+- [ ] **Emergency hotkey** Ctrl+Alt+Shift+Esc (needs a minimal keyboard hook in this phase): forces Local, sends ReleaseAll, logs it.
+- [ ] No switching while a mouse button is held. Disconnect while Remote forces Local.
+- [ ] Unit tests: normalization/rounding, virtual-cursor clamping (including non-rectangular layouts).
+
+Two-PC test checklist:
+1. Connected. Press the dev switch → PC-A's cursor parks, PC-B's cursor moves smoothly with the physical mouse.
+2. Left, right, and middle click and drag a window on PC-B. Scroll vertically and horizontally in a browser.
+3. The cursor reaches every edge and corner of PC-B, on each monitor if PC-B has several.
+4. Press the dev switch back → the cursor is local on PC-A.
+5. Hold the left button on PC-B, pull PC-B's network cable → the button is released on PC-B within 3 s, and PC-A is back in local mode.
+6. Emergency hotkey while remote → instantly local.
+7. Task Manager: CPU < 2% while moving the mouse continuously on both PCs.
+
+### Phase 3: Keyboard Sharing
+
+Tasks:
+- [ ] Keyboard hook: full capture. Suppress while Remote. Pass through while Local.
+- [ ] `Key` message: vk + scan + extended flag. Client injects with `KEYEVENTF_SCANCODE` and falls back to the VK.
+- [ ] Key routing table: a key-up goes where its key-down went.
+- [ ] `InputInjector` tracks held keys. `ReleaseAll` on Leave, disconnect, heartbeat timeout, and app exit.
+- [ ] Server: session lock / secure-desktop notification forces Local + ReleaseAll.
+- [ ] Special keys: arrows, Insert/Delete/Home/End/PgUp/PgDn, numpad (NumLock on and off), right Ctrl/Alt, Win, Apps, PrintScreen, Pause, media keys (VK fallback).
+- [ ] Unit tests: key routing table, message flag encoding.
+
+Two-PC test checklist:
+1. Remote: type in Notepad on PC-B, including Shift symbols and Caps Lock.
+2. Shortcuts on PC-B: Ctrl+C/V, Ctrl+Shift+Esc, Alt+Tab, Win+E, Win+R, Win+D. They act on PC-B, **not** PC-A.
+3. Hold Shift, switch back to local, release Shift → neither PC has a stuck Shift (test typing on both).
+4. Hold Ctrl+A on PC-B, pull the cable → Ctrl is released on PC-B within 3 s.
+5. Different layouts: set PC-B to another layout (e.g. French AZERTY) → the keys produce PC-B's layout characters.
+6. Win+L while remote → PC-A locks (expected). On unlock, PC-A is local and PC-B has no stuck Win key.
+
+### Phase 4: Seamless Screen Switching (MVP complete)
+
+Tasks:
+- [ ] Layout model: a list of links `(fromDevice, edge, toDevice)`. MVP UI: a dropdown "Client is to the Left / Right / Top / Bottom" of the server.
+- [ ] `ScreenManager` edge detection on the server's monitors (an edge counts only if no local monitor is beyond it).
+- [ ] Dwell (default 150 ms, configurable), corner dead zones (default 10 px, configurable), no switching with a button held.
+- [ ] Proportional mapping along the shared edge, both directions (server → client on Enter, client → server on return).
+- [ ] Return detection on the virtual cursor at the client's opposite edge (same dwell and corner rules).
+- [ ] Remove the dev-switch hotkey (or keep it behind a debug setting).
+- [ ] Unit tests: edge detection (single monitor, dual monitor side by side, stacked, offset/non-rectangular), dwell timing, corner rules, mapping between 1920×1080 ↔ 2560×1440 ↔ 4K, and 150% DPI.
+
+Two-PC test checklist (the spec §10 MVP):
+1. Client set to the Right. Push the cursor against PC-A's right edge → after a brief dwell it appears on PC-B's left edge at the proportional height.
+2. Click, scroll, and type on PC-B.
+3. Push to PC-B's left edge → back on PC-A at the proportional height.
+4. Quickly flick across the edge → no switch until the dwell is met. Corners never switch.
+5. Drag a window to the right edge of PC-A while holding the button → no switch.
+6. If PC-A has two monitors: moving between PC-A's own monitors never switches.
+7. Repeat with the client on Left, Top, and Bottom.
+8. Disconnect either PC at any point → no stuck keys or buttons, and PC-A ends in local mode.
+9. Emergency hotkey always returns control to PC-A.
+
+### Phase 5: Device Management
+
+Tasks:
+- [ ] `DeviceDiscovery`: the server announces `{deviceId, name, port}` on UDP 24851 every 2 s (LAN broadcast). Clients list discovered servers.
+- [ ] Multiple clients on the server. The virtual cursor can move between clients directly (B → C).
+- [ ] Layout links between any devices. Validate that there are no conflicting links on the same edge.
+- [ ] Drag-and-drop screen arrangement editor (`Canvas`, rectangles scaled to each device's resolution, snap to edges), which produces the link list.
+- [ ] Device list: available / paired / connected. Pair, unpair (removes the pin), disconnect, reconnect.
+- [ ] Unit tests: layout → links derivation, multi-client edge routing.
+
+Two-PC (plus an optional third) checklist: discovery shows the server within 5 s, connect from discovery, arrange A | B with C below B and move A → B → C → B → A, unpair B and confirm B can't connect, restart and confirm the layout and pairings persist.
+
+### Phase 6: Additional Features
+
+Tasks:
+- [ ] Clipboard text sync (opt-in, off by default). `AddClipboardFormatListener`, 1 MB limit, loop prevention (ignore your own writes).
+- [ ] Global disable hotkey (e.g. Ctrl+Alt+Shift+S) detected in the hook. It pauses switching and shows the state in the UI and tray.
+- [ ] Latency indicator from Ping round-trip time (good < 5 ms, fair < 20 ms, poor ≥ 20 ms).
+- [ ] Autostart: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, toggled in Settings.
+- [ ] System tray: `NotifyIcon` (WinForms interop) or a minimal Shell_NotifyIcon wrapper. Close goes to the tray, Exit from the tray menu releases everything.
+- [ ] Reconnect hardening: `NetworkChange.NetworkAddressChanged`, sleep/resume (`SystemEvents.PowerModeChanged`), backoff reset on network up.
+
+Checklist: clipboard copy both directions (only when enabled), the disable hotkey blocks switching, latency is shown, autostart after reboot, tray behaviour, sleep/resume either PC → reconnects with no stuck input.
+
+---
+
+## 9. Not Planned (possible later)
+
+- Hiding the parked cursor on the server.
+- File drag-and-drop between computers.
+- Commitment-based pairing code (R8).
+- IPv6.
+- Installer and code signing (needed for the `uiAccess` option, which allows control over elevated windows without running as admin).
