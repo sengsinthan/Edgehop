@@ -103,7 +103,7 @@ public partial class MainWindow : Window
 
         // Server: where the mouse is, and short-lived notices.
         RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
-        RemoteModeText.Text = $"The mouse is on {status.PeerName ?? "the other computer"}.";
+        RemoteModeText.Text = $"The mouse and keyboard are on {status.PeerName ?? "the other computer"}.";
         NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
 
         // Client.

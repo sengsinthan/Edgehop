@@ -18,7 +18,7 @@ public enum LeaveReason : uint
 
 /// <summary>
 /// Server side: low-level mouse/keyboard hooks on a dedicated thread. While control is on the
-/// client, local mouse input is suppressed and forwarded as messages (dev-plan.md §2.4).
+/// client, local mouse and keyboard input is suppressed and forwarded as messages (dev-plan.md §2.4–2.5).
 ///
 /// Threading: all mode state is owned by the hook thread. Hook callbacks only do cheap work
 /// (math, a non-blocking enqueue) and must never block, log or touch the UI, or Windows silently
@@ -30,6 +30,14 @@ public sealed unsafe class InputCapture : IDisposable
     private const uint WM_APP_ENTER = WM_APP + 1;
     private const uint WM_APP_LEAVE = WM_APP + 2;
     private const uint WM_APP_FAULT = WM_APP + 3;
+    private const uint WM_APP_MASK = WM_APP + 4;
+
+    private const int ModLeftCtrl = 1 << 0;
+    private const int ModRightCtrl = 1 << 1;
+    private const int ModLeftAlt = 1 << 2;
+    private const int ModRightAlt = 1 << 3;
+    private const int ModLeftShift = 1 << 4;
+    private const int ModRightShift = 1 << 5;
 
     // Hook callbacks are static (UnmanagedCallersOnly); there is one capture per process.
     private static InputCapture? s_current;
@@ -49,6 +57,8 @@ public sealed unsafe class InputCapture : IDisposable
     private POINT _savedLocal;
     private int _remoteButtons;
     private uint _suppressKeyUp;
+    private int _modifiers;
+    private readonly KeyRouter _router = new();
     private Exception? _fault;
 
     public InputCapture(ConnectionManager connections) => _connections = connections;
@@ -118,6 +128,8 @@ public sealed unsafe class InputCapture : IDisposable
         _threadId = GetCurrentThreadId();
         PeekMessageW(out _, 0, 0, 0, PM_NOREMOVE); // create the message queue before anyone posts to it
 
+        _router.Reset();
+        InitializeModifiers();
         s_current = this;
         var module = GetModuleHandleW(null);
         _mouseHook = SetWindowsHookExW(WH_MOUSE_LL, &MouseProc, module, 0);
@@ -152,6 +164,9 @@ public sealed unsafe class InputCapture : IDisposable
                         continue;
                     case WM_APP_FAULT:
                         Log.Error("Error in input hook callback", Interlocked.Exchange(ref _fault, null));
+                        continue;
+                    case WM_APP_MASK:
+                        InputInjector.SendMaskKey(); // injected, so our own hook ignores it
                         continue;
                 }
             }
@@ -229,6 +244,7 @@ public sealed unsafe class InputCapture : IDisposable
         }
 
         _remote = false;
+        _router.OnLeave(); // the client releases everything on Leave/disconnect; drop those keys' releases here
         if (reason != LeaveReason.Disconnected)
             _connections.TrySendInput(new LeaveMessage());
 
@@ -343,8 +359,8 @@ public sealed unsafe class InputCapture : IDisposable
     }
 
     /// <summary>
-    /// Phase 2: keyboard is not forwarded yet; only the hotkeys are handled (and suppressed).
-    /// Ctrl+Alt+Shift+→ moves control to the client, +← brings it back, +Esc is the emergency return.
+    /// Hotkeys first (Ctrl+Alt+Shift+→ to the client, +← back, +Esc emergency return; always
+    /// suppressed), then every other key goes where <see cref="KeyRouter"/> says.
     /// </summary>
     private bool OnKey(uint message, KBDLLHOOKSTRUCT* info)
     {
@@ -354,30 +370,88 @@ public sealed unsafe class InputCapture : IDisposable
         var down = message is WM_KEYDOWN or WM_SYSKEYDOWN;
         var vk = info->vkCode;
 
-        if (!down)
-        {
-            // Swallow the release of a hotkey key whose press we swallowed.
-            if (vk == _suppressKeyUp)
-            {
-                _suppressKeyUp = 0;
-                return true;
-            }
+        // Track modifiers ourselves: while remote they're suppressed, so Windows' own key state
+        // (GetAsyncKeyState) never sees them and the hotkeys, including the emergency one, would stop working.
+        TrackModifier(vk, down);
 
-            return false;
+        if (!down && vk == _suppressKeyUp)
+        {
+            _suppressKeyUp = 0; // the release of a hotkey key whose press we swallowed
+            return true;
         }
 
-        if (vk is not (VK_ESCAPE or VK_LEFT or VK_RIGHT) || !IsKeyDown(VK_CONTROL) || !IsKeyDown(VK_MENU) || !IsKeyDown(VK_SHIFT))
+        if (down && vk is VK_ESCAPE or VK_LEFT or VK_RIGHT && HotkeyModifiersHeld())
+        {
+            HandleHotkey(vk);
+            return true;
+        }
+
+        var target = down ? _router.Down(vk, _remote) : _router.Up(vk, _remote);
+        if (target == KeyTarget.Local)
             return false;
 
+        // AltGr arrives as a fake LCtrl (scan code | 0x200) plus RAlt. Only RAlt is forwarded:
+        // the client's own layout adds its fake LCtrl if it has AltGr.
+        if (target == KeyTarget.Remote && (info->scanCode & 0x200) == 0)
+        {
+            _connections.TrySendInput(new KeyMessage(
+                (ushort)vk, (ushort)(info->scanCode & 0xFF), Up: !down, Extended: (info->flags & LLKHF_EXTENDED) != 0));
+        }
+
+        return true;
+    }
+
+    private void HandleHotkey(uint vk)
+    {
         _ = vk switch
         {
             VK_RIGHT => PostThreadMessageW(_threadId, WM_APP_ENTER, 0, 0),
             VK_LEFT => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Hotkey, 0),
             _ => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Emergency, 0),
         };
-
         _suppressKeyUp = vk;
-        return true;
+
+        // The hotkey's arrow/Esc is swallowed, so wherever the modifiers went, they'd look as if they
+        // were pressed alone, which opens the Alt menu or switches the input language when released.
+        // Tap the mask key there: on the client via the connection, or here via the message loop.
+        if (_remote)
+        {
+            _connections.TrySendInput(new KeyMessage(VK_MASK, 0, Up: false, Extended: false));
+            _connections.TrySendInput(new KeyMessage(VK_MASK, 0, Up: true, Extended: false));
+        }
+        else
+        {
+            PostThreadMessageW(_threadId, WM_APP_MASK, 0, 0);
+        }
+    }
+
+    private void TrackModifier(uint vk, bool down)
+    {
+        var bit = vk switch
+        {
+            VK_LCONTROL or VK_CONTROL => ModLeftCtrl,
+            VK_RCONTROL => ModRightCtrl,
+            VK_LMENU or VK_MENU => ModLeftAlt,
+            VK_RMENU => ModRightAlt,
+            VK_LSHIFT or VK_SHIFT => ModLeftShift,
+            VK_RSHIFT => ModRightShift,
+            _ => 0,
+        };
+
+        if (bit != 0)
+            _modifiers = down ? _modifiers | bit : _modifiers & ~bit;
+    }
+
+    private bool HotkeyModifiersHeld() =>
+        (_modifiers & (ModLeftCtrl | ModRightCtrl)) != 0
+        && (_modifiers & (ModLeftAlt | ModRightAlt)) != 0
+        && (_modifiers & (ModLeftShift | ModRightShift)) != 0;
+
+    private void InitializeModifiers()
+    {
+        _modifiers = 0;
+        foreach (var vk in (ReadOnlySpan<uint>)[VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT])
+            TrackModifier(vk, IsKeyDown((int)vk));
     }
 
     private bool SendButton(MouseButton button, bool down)
