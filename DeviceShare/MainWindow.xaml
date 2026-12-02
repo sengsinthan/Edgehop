@@ -128,10 +128,15 @@
                             <TextBlock x:Name="PairingWindowText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
                         </StackPanel>
 
-                        <!-- Hotkey switching (edge switching arrives in Phase 4) -->
+                        <!-- Switching: screen edge, plus hotkeys -->
                         <Border Background="#F6F8FA" CornerRadius="4" Padding="12,10" Margin="0,14,0,0">
                             <StackPanel>
                                 <TextBlock x:Name="RemoteModeText" FontWeight="SemiBold" Foreground="#0969DA" Margin="0,0,0,6" Visibility="Collapsed" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <TextBlock Text="The other computer is" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox x:Name="ClientEdgeCombo" MinWidth="150" SelectionChanged="ClientEdge_SelectionChanged" />
+                                </StackPanel>
+                                <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,8" TextWrapping="Wrap" />
                                 <TextBlock Style="{StaticResource Muted}">
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the other computer" /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back" /><LineBreak />

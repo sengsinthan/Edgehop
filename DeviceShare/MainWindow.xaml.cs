@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using DeviceShare.Config;
 using DeviceShare.Input;
 using DeviceShare.Network;
+using DeviceShare.Screens;
 using DeviceShare.Security;
 
 namespace DeviceShare;
@@ -18,6 +19,14 @@ public partial class MainWindow : Window
     private static readonly Brush Blue = Frozen("#0969DA");
     private static readonly Brush Red = Frozen("#CF222E");
     private static readonly Brush Grey = Frozen("#8C959F");
+
+    private static readonly EdgeChoice[] EdgeChoices =
+    [
+        new(ScreenEdge.Right, "to the right"),
+        new(ScreenEdge.Left, "to the left"),
+        new(ScreenEdge.Top, "above"),
+        new(ScreenEdge.Bottom, "below"),
+    ];
 
     private readonly ConfigurationManager _configuration;
     private readonly ConnectionManager _connections;
@@ -44,6 +53,10 @@ public partial class MainWindow : Window
         ServerRoleRadio.IsChecked = config.Role == DeviceRole.Server;
         ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
         ServerAddressBox.Text = config.LastServerAddress ?? "";
+        ClientEdgeCombo.ItemsSource = EdgeChoices;
+        ClientEdgeCombo.DisplayMemberPath = nameof(EdgeChoice.Text);
+        ClientEdgeCombo.SelectedItem = EdgeChoices.FirstOrDefault(c => c.Edge == config.ClientEdge);
+        RenderEdgeHint(config.ClientEdge);
 
         // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
         var portSuffix = config.Port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{config.Port}");
@@ -147,6 +160,31 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ClientEdge_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || ClientEdgeCombo.SelectedItem is not EdgeChoice choice || choice.Edge == _configuration.Config.ClientEdge)
+            return;
+
+        _configuration.Update(c => c.ClientEdge = choice.Edge);
+        _capture.Refresh();
+        RenderEdgeHint(choice.Edge);
+    }
+
+    private void RenderEdgeHint(ScreenEdge edge)
+    {
+        var (side, back) = edge switch
+        {
+            ScreenEdge.Left => ("left", "right"),
+            ScreenEdge.Right => ("right", "left"),
+            ScreenEdge.Top => ("top", "bottom"),
+            _ => ("bottom", "top"),
+        };
+        var config = _configuration.Config;
+        EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Push the mouse against the {side} edge of this screen for {config.SwitchDelayMs} ms to move to the other computer, " +
+            $"and against its {back} edge to come back. Corners and dragging never switch.");
+    }
+
     private void ShowNotice(string message)
     {
         NoticeText.Text = message;
@@ -212,3 +250,6 @@ public partial class MainWindow : Window
 
 /// <summary>A row in the server's address list. Public so WPF data binding can read it.</summary>
 public sealed record AddressRow(string Text, string InterfaceName);
+
+/// <summary>A choice in the "The other computer is" list.</summary>
+public sealed record EdgeChoice(ScreenEdge Edge, string Text);
