@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-DeviceShare: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell, no third-party runtime dependencies.
+DeviceShare: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell, no third-party runtime dependencies (WinForms is referenced only for the tray `NotifyIcon`).
 
 - `app-spec.md` holds the requirements, and `dev-plan.md` holds the design (architecture, wire protocol, Windows limitations, risks, phased tasks with two-PC test checklists). Read the relevant `dev-plan.md` section before implementing a phase. Keep both documents in sync if a design decision changes.
-- Current state: Phases 0–5 are implemented (the MVP plus device management: discovery, several clients, layout editor); next is Phase 6 in `dev-plan.md`.
+- Current state: all planned phases (0–6) are implemented. `dev-plan.md` §9 lists what is not planned.
 
 ## Commands
 
@@ -35,7 +35,7 @@ These are the non-obvious invariants that span several components. Full detail i
 - **Hook callbacks must never block.** `WH_MOUSE_LL` / `WH_KEYBOARD_LL` run on a dedicated thread with a message loop. The callback reads a volatile mode flag, runs cheap `ScreenManager` math, and `TryWrite`s to a `Channel`. No network, logging, locks or UI work inside it, because Windows silently removes slow hooks. Callbacks are `[UnmanagedCallersOnly]` function pointers (no delegate to be garbage-collected) and must catch everything, since an exception escaping them crashes the process. Mode switches and requests from other threads are posted to the hook thread's message loop (`PostThreadMessage`, `WM_APP+n`), so all capture state belongs to that one thread.
 - **Mouse model.** While remote, the server parks its cursor, suppresses events, and computes deltas from `pt - parkPoint`. It maintains a *virtual cursor* in the client's pixel space and sends **absolute** positions. Return-edge detection happens on the server against that virtual cursor. Edge switching in both directions keys off the *requested* position: the hook's `pt` is not clamped to the screen, so `pt` past a switch edge means "pushing" (on the edge pixel alone never switches). Queued `MouseMove` messages are coalesced (send only the latest).
 - **Keyboard model.** Send VK + scan code + extended flag. The client injects with `KEYEVENTF_SCANCODE` so its own layout applies. A key-up must go to whichever machine received the matching key-down (key routing table), which prevents stuck keys across switches.
-- **Stuck-input safety.** The client releases all held keys/buttons on Leave, disconnect, heartbeat timeout (3 s) and app exit; the server returns control on disconnect and session lock. No switching while a mouse button is held. Emergency hotkey Ctrl+Alt+Shift+Esc is detected *inside* the keyboard hook (`RegisterHotKey` won't fire while input is suppressed), using modifier state tracked by the hook itself, because suppressed keys never reach `GetAsyncKeyState`.
+- **Stuck-input safety.** The client releases all held keys/buttons on Leave, disconnect, heartbeat timeout (3 s) and app exit; the server returns control on disconnect, session lock and sleep. No switching while a mouse button is held. The hotkeys (Ctrl+Alt+Shift+→ / ← / S pause / Esc emergency) are detected *inside* the keyboard hook (`RegisterHotKey` won't fire while input is suppressed), using modifier state tracked by the hook itself, because suppressed keys never reach `GetAsyncKeyState`.
 - **Security.** TCP + mutual TLS (`SslStream`) with self-signed device certificates. The TLS layer accepts any certificate, and the SHA-256 fingerprint pin check happens right after the handshake. Until both sides are pinned, only `Hello`/`PairConfirm`/`Reject` are accepted. Any invalid frame closes the connection. Only private source IPs are accepted. Always load the certificate from its PFX file (`X509CertificateLoader`, `UserKeySet`), because SChannel fails with the ephemeral key that `CreateSelfSigned` returns. Don't use `PersistKeySet` either: it leaves a key file in the user profile on every load.
 - **Geometry.** The app is Per-Monitor V2 DPI aware, so all coordinates are physical pixels. A server edge counts as a switch edge only if no local monitor lies beyond it.
 - **Accepted limitations** (don't try to work around them): no injection into elevated windows when not elevated (UIPI), nothing works on the secure desktop / lock screen / Ctrl+Alt+Del, Win+L and Ctrl+Alt+Del always act on the server, and it must never run as a Windows Service.
@@ -43,4 +43,4 @@ These are the non-obvious invariants that span several components. Full detail i
 ## Conventions
 
 - Branch off `master` for work. Use conventional-style commit messages (`docs:`, `feat:`, `chore:` …).
-- Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 2. Bump the version in `Hello` on any wire-format change.
+- Default ports are TCP 24850 and UDP 24851 (discovery). Protocol version 3. Bump the version in `Hello` on any wire-format change.

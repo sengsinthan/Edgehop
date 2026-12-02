@@ -10,7 +10,7 @@ Companion to [app-spec.md](app-spec.md). This document covers the pre-implementa
 
 **MVP scope (Phases 1–4):** one server, one client, client placed on one edge, mouse and keyboard forwarding, edge switching, no stuck keys, emergency hotkey.
 
-**Explicitly deferred from the MVP:** 3+ computers, discovery, drag-and-drop layout editor (done in Phase 5), clipboard, tray, autostart, latency UI (Phase 6).
+**Explicitly deferred from the MVP:** 3+ computers, discovery, drag-and-drop layout editor (done in Phase 5), clipboard, tray, autostart, latency UI (done in Phase 6).
 
 **Explicitly out of scope:** IME/layout translation, file drag-and-drop between computers, secure desktop / lock screen / Ctrl+Alt+Del injection, internet (non-LAN) connections, IPv6 (MVP is IPv4 only).
 
@@ -122,11 +122,11 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 ```
 
 - `length` covers type + payload. Max 64 KB for every type except `Clipboard` (1 MB).
-- Encode and decode with `BinaryPrimitives`. Zero-allocation reads into a pooled buffer.
+- Encode and decode with `BinaryPrimitives`. The reader reads the length and type first and checks the length against that type's limit, so only a Clipboard frame (once Ready) can make it rent a larger buffer.
 
-### 3.3 Messages (protocol version 2)
+### 3.3 Messages (protocol version 3)
 
-Version 2 (Phase 5) added `RejectReason.Disconnected` (6): the server user disconnected this client; the client keeps retrying (with backoff) until the server allows it again.
+Version 2 (Phase 5) added `RejectReason.Disconnected` (6): the server user disconnected this client; the client keeps retrying (with backoff) until the server allows it again. Version 3 (Phase 6) added `Clipboard` (0x40).
 
 | Type | Name | Direction | Payload | Valid in state |
 |---|---|---|---|---|
@@ -215,9 +215,10 @@ DeviceShare/                         WPF app, net11.0-windows
   Config/
     ConfigurationManager.cs
     AppConfig.cs                     JSON model
+    Autostart.cs                     HKCU Run key
   Logging/
     Log.cs
-  UI/                                LayoutWindow (screen arrangement editor)
+  UI/                                LayoutWindow (screen arrangement editor), TrayIcon, ClipboardSync
 DeviceShare.Tests/                   xUnit, net11.0-windows, references DeviceShare
   ProtocolTests.cs
   ScreenManagerTests.cs
@@ -390,14 +391,15 @@ Two-PC (plus an optional third) checklist: discovery shows the server within 5 s
 ### Phase 6: Additional Features
 
 Tasks:
-- [ ] Clipboard text sync (opt-in, off by default). `AddClipboardFormatListener`, 1 MB limit, loop prevention (ignore your own writes).
-- [ ] Global disable hotkey (e.g. Ctrl+Alt+Shift+S) detected in the hook. It pauses switching and shows the state in the UI and tray.
-- [ ] Latency indicator from Ping round-trip time (good < 5 ms, fair < 20 ms, poor ≥ 20 ms).
-- [ ] Autostart: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, toggled in Settings.
-- [ ] System tray: `NotifyIcon` (WinForms interop) or a minimal Shell_NotifyIcon wrapper. Close goes to the tray, Exit from the tray menu releases everything.
-- [ ] Reconnect hardening: `NetworkChange.NetworkAddressChanged`, sleep/resume (`SystemEvents.PowerModeChanged`), backoff reset on network up.
+- [x] Clipboard text sync (opt-in, off by default, `ShareClipboard` per computer: text only flows between two computers that both have it on). `Clipboard` message 0x40 (protocol v3), sent on every clipboard change through `AddClipboardFormatListener` on a message-only window. Loop prevention: the last text synced in either direction is remembered, so writing received text is never sent back. Over 1 MB: not sent, the user is told once. Star topology: the server passes a client's text on to its other clients (only if the server has sharing on too). A reader checks the length against the type before reading the body, and a frame larger than 64 KB is only accepted once the connection is Ready (both pinned).
+- [x] Global pause hotkey Ctrl+Alt+Shift+S, detected in the hook like the others. Pausing returns control here; while paused, edges and Ctrl+Alt+Shift+→ don't switch (← and Esc still return). Session-only. Shown in the window (button + text) and the tray (amber icon, menu item).
+- [x] Latency indicator from Ping round-trip time (good < 5 ms, fair < 20 ms, poor ≥ 20 ms): text and dot colour in the status line and per connected computer.
+- [x] Autostart: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `DeviceShare` = `"<exe>" --tray`, toggled in Settings. The registry is the source of truth (Task Manager changes show up). A value pointing at a moved copy of the exe is repointed at startup.
+- [x] System tray: WinForms `NotifyIcon` (the Windows Desktop runtime, no extra dependency; `WFO0003` is suppressed because WPF needs DPI awareness in the manifest). Icons are drawn at startup (grey idle, green connected, blue remote, amber paused). Close hides to the tray (a balloon says so the first time); Exit from the tray menu quits and releases everything. `--tray` starts hidden. Starting the exe again shows the running copy's window (named event) instead of an error.
+- [x] Reconnect hardening: `NetworkChange.NetworkAddressChanged`/`NetworkAvailabilityChanged` and wake from sleep call `ConnectionManager.RetryNow`, which ends the client's backoff wait and resets it. Before sleep the server returns control (`LeaveReason.Suspended`) and the client releases injected input. The server's address list refreshes on network changes; discovery already recomputes broadcast addresses on every announcement.
+- [x] Unit tests: clipboard framing and limits, clipboard filter (echo, repeats, non-text, failed writes, size), latency thresholds, autostart command, tray state; loopback tests for clipboard both ways, 1 MB with input behind it, relay skipping the sender, and `RetryNow`.
 
-Checklist: clipboard copy both directions (only when enabled), the disable hotkey blocks switching, latency is shown, autostart after reboot, tray behaviour, sleep/resume either PC → reconnects with no stuck input.
+Checklist: clipboard copy both directions (only when enabled on both), the pause hotkey blocks switching, latency is shown, autostart after reboot, tray behaviour, sleep/resume either PC → reconnects with no stuck input.
 
 ---
 
