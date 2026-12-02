@@ -440,7 +440,7 @@ public sealed class PeerConnection
                     Changed?.Invoke(this);
                     break;
 
-                case EnterMessage or LeaveMessage or MouseMoveMessage or MouseButtonMessage or MouseWheelMessage
+                case EnterMessage or LeaveMessage or MouseMoveMessage or MouseButtonMessage or MouseWheelMessage or KeyMessage
                     when !_isServer && _state == PeerState.Ready:
                     _owner.OnInputReceived(message);
                     break;

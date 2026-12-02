@@ -18,6 +18,7 @@ public enum MessageType : byte
     MouseMove = 0x20,
     MouseButton = 0x21,
     MouseWheel = 0x22,
+    Key = 0x30,
 }
 
 public enum MouseButton : byte
@@ -73,6 +74,12 @@ public sealed record MouseButtonMessage(MouseButton Button, bool Down) : Message
 /// <summary>Wheel delta in Windows units (120 = one notch).</summary>
 public sealed record MouseWheelMessage(short Delta, bool Horizontal) : Message(MessageType.MouseWheel);
 
+/// <summary>
+/// Server → client: a key press or release. The client injects the scan code so its own keyboard
+/// layout decides the character; the virtual key is the fallback when there is no usable scan code.
+/// </summary>
+public sealed record KeyMessage(ushort VirtualKey, ushort ScanCode, bool Up, bool Extended) : Message(MessageType.Key);
+
 /// <summary>Malformed or unexpected data from the peer. The connection is always closed.</summary>
 public sealed class ProtocolException(string message) : Exception(message);
 
@@ -122,6 +129,7 @@ public static class Protocol
             MouseMoveMessage move => WritePoint(payload, move.X, move.Y),
             MouseButtonMessage button => WriteButton(payload, button),
             MouseWheelMessage wheel => WriteWheel(payload, wheel),
+            KeyMessage key => WriteKey(payload, key),
             _ => throw new ArgumentException($"Unsupported message {message.GetType().Name}.", nameof(message)),
         };
 
@@ -163,6 +171,7 @@ public static class Protocol
             MessageType.MouseWheel => new MouseWheelMessage(
                 BinaryPrimitives.ReadInt16LittleEndian(Exact(payload, 3, "MouseWheel")),
                 ReadFlag(payload[2], "wheel direction")),
+            MessageType.Key => ReadKey(Exact(payload, 5, "Key")),
             var type => throw new ProtocolException($"Unknown message type 0x{(byte)type:X2}."),
         };
     }
@@ -294,6 +303,34 @@ public static class Protocol
         BinaryPrimitives.WriteInt16LittleEndian(payload, message.Delta);
         payload[2] = message.Horizontal ? (byte)1 : (byte)0;
         return 3;
+    }
+
+    // Key flags: bit 0 = key up, bit 1 = extended key.
+    private const byte KeyUpFlag = 0x01;
+    private const byte KeyExtendedFlag = 0x02;
+
+    private static int WriteKey(Span<byte> payload, KeyMessage key)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, key.VirtualKey);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload[2..], key.ScanCode);
+        payload[4] = (byte)((key.Up ? KeyUpFlag : 0) | (key.Extended ? KeyExtendedFlag : 0));
+        return 5;
+    }
+
+    private static KeyMessage ReadKey(ReadOnlySpan<byte> payload)
+    {
+        var vk = BinaryPrimitives.ReadUInt16LittleEndian(payload);
+        var scan = BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]);
+        var flags = payload[4];
+
+        if (vk is 0 or > 254)
+            throw new ProtocolException($"Invalid virtual key {vk}.");
+        if (scan > 0xFF)
+            throw new ProtocolException($"Invalid scan code {scan}.");
+        if ((flags & ~(KeyUpFlag | KeyExtendedFlag)) != 0)
+            throw new ProtocolException($"Invalid key flags {flags}.");
+
+        return new KeyMessage(vk, scan, (flags & KeyUpFlag) != 0, (flags & KeyExtendedFlag) != 0);
     }
 
     private static bool ReadFlag(byte value, string name) => value switch

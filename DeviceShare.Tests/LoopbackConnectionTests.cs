@@ -155,6 +155,10 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
             new MouseButtonMessage(MouseButton.Left, true),
             new MouseWheelMessage(-120, false),
             new MouseButtonMessage(MouseButton.Left, false),
+            new KeyMessage(0xA2, 0x1D, Up: false, Extended: false),
+            new KeyMessage(0x43, 0x2E, Up: false, Extended: false),
+            new KeyMessage(0x43, 0x2E, Up: true, Extended: false),
+            new KeyMessage(0xA2, 0x1D, Up: true, Extended: false),
             new LeaveMessage(),
         ];
         foreach (var message in sent)

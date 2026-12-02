@@ -25,6 +25,9 @@ public sealed class ProtocolTests
         new MouseButtonMessage(MouseButton.X2, false),
         new MouseWheelMessage(-120, false),
         new MouseWheelMessage(240, true),
+        new KeyMessage(0x41, 0x1E, Up: false, Extended: false),
+        new KeyMessage(0xA3, 0x1D, Up: true, Extended: true),
+        new KeyMessage(0xE8, 0, Up: true, Extended: false),
     ];
 
     [Theory]
@@ -94,6 +97,12 @@ public sealed class ProtocolTests
     [InlineData(new byte[] { (byte)MessageType.MouseButton, 1, 2 })]   // invalid down flag
     [InlineData(new byte[] { (byte)MessageType.MouseWheel, 120, 0, 2 })] // invalid direction
     [InlineData(new byte[] { (byte)MessageType.MouseWheel, 120, 0 })]  // short wheel
+    [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 0, 0x1E, 0 })]       // short key
+    [InlineData(new byte[] { (byte)MessageType.Key, 0, 0, 0x1E, 0, 0 })]       // virtual key 0
+    [InlineData(new byte[] { (byte)MessageType.Key, 0xFF, 0, 0x1E, 0, 0 })]    // virtual key 255
+    [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 1, 0x1E, 0, 0 })]    // virtual key > 255
+    [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 0, 0x00, 1, 0 })]    // scan code > 0xFF
+    [InlineData(new byte[] { (byte)MessageType.Key, 0x41, 0, 0x1E, 0, 4 })]    // unknown flag
     public void Read_RejectsMalformedBodies(byte[] body)
     {
         Assert.Throws<ProtocolException>(() => Protocol.Read(body));
