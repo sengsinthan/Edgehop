@@ -84,7 +84,7 @@ Rules:
 When control is on a client:
 1. The server **parks** its real cursor at the centre of its primary monitor (`SetCursorPos`) and suppresses all mouse events (the hook returns `1`).
 2. Each suppressed move gives `pt` (the position the cursor *would* move to, after the server's pointer acceleration). `delta = pt - parkPoint`.
-3. The server applies `delta` to a **virtual cursor** in the client's pixel space, clamped to the client's monitors (from `ScreenInfo`). Non-rectangular monitor layouts are clamped to the nearest monitor.
+3. The server applies `delta` to a **virtual cursor** in the client's pixel space, clamped to the client's monitors (from `ScreenInfo`). A move that lands in a gap of a non-rectangular layout stops at the edge of the current monitor, like the real Windows cursor.
 4. The server sends the **absolute** virtual-cursor position. The client injects it with `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` (normalized 0–65535).
 5. Because the server knows exactly where the virtual cursor is, it detects the **return edge itself**. The client never decides when to switch.
 
@@ -132,7 +132,7 @@ Benefits: no drift, acceleration is applied once (on the server), the client fee
 | 0x10 | Enter | server→client | x, y i32 (client pixels) | Ready |
 | 0x11 | Leave | server→client | none | Ready |
 | 0x20 | MouseMove | server→client | x, y i32 (absolute, client pixels) | Ready |
-| 0x21 | MouseButton | server→client | button u8 (L, R, M, X1, X2), down u8 | Ready |
+| 0x21 | MouseButton | server→client | button u8 (1 L, 2 R, 3 M, 4 X1, 5 X2), down u8 | Ready |
 | 0x22 | MouseWheel | server→client | delta i16, horizontal u8 | Ready |
 | 0x30 | Key | server→client | vk u16, scan u16, flags u8 (bit0 up, bit1 extended) | Ready |
 | 0x31 | ReleaseAll | server→client | none | Ready |
@@ -297,17 +297,17 @@ Two-PC test checklist:
 ### Phase 2: Mouse Sharing
 
 Tasks:
-- [ ] `NativeMethods`: `SetWindowsHookEx`, `CallNextHookEx`, `GetMessage`, `SendInput`, `SetCursorPos`, `GetCursorPos`, monitor enumeration.
-- [ ] `InputCapture`: hook thread with a message loop. Mouse hook only. Mode flag `Local` / `Remote`. Ignore injected events (`LLMHF_INJECTED` + `dwExtraInfo` marker).
-- [ ] Client sends `ScreenInfo` on connect and on `WM_DISPLAYCHANGE`.
-- [ ] `ScreenManager`: virtual cursor in client space, clamped to the client's monitors.
-- [ ] Park/delta logic (§2.4). Synthetic-move filter after a warp.
-- [ ] Messages: Enter, Leave, MouseMove, MouseButton, MouseWheel (vertical and horizontal). Send-loop move coalescing.
-- [ ] `InputInjector` (client): absolute move with correct normalization, buttons, wheel. Tracks pressed buttons and releases them on Leave/disconnect/heartbeat timeout.
-- [ ] **Temporary dev switch:** a hotkey (Ctrl+Alt+Shift+→ / ←) toggles control. Edges arrive in Phase 4.
-- [ ] **Emergency hotkey** Ctrl+Alt+Shift+Esc (needs a minimal keyboard hook in this phase): forces Local, sends ReleaseAll, logs it.
-- [ ] No switching while a mouse button is held. Disconnect while Remote forces Local.
-- [ ] Unit tests: normalization/rounding, virtual-cursor clamping (including non-rectangular layouts).
+- [x] `NativeMethods` (`LibraryImport`): hooks, message loop, `SendInput`, cursor, `GetAsyncKeyState`, monitor enumeration. Hook callbacks are `[UnmanagedCallersOnly]` function pointers, so there is no delegate for the GC to collect.
+- [x] `InputCapture`: hook thread with a message loop, mode `Local` / `Remote`, ignores injected events. Hook callbacks only do math and a non-blocking enqueue. Switching (`SetCursorPos`, logging, events) is posted to the hook thread's own message loop (`WM_APP+n`), and other threads (disconnect, session lock) use the same route, so all mode state belongs to one thread.
+- [x] Client sends `ScreenInfo` (primary monitor first) on connect and on display changes (`SystemEvents.DisplaySettingsChanged`).
+- [x] `ScreenManager`: monitor queries, `Clamp`, `ToAbsolute`, and `VirtualCursor`. A move that lands on no monitor stops at the edge of the current monitor (like Windows) instead of jumping across a gap.
+- [x] Park/delta logic (§2.4). A synthetic move to the park point gives a zero delta and is ignored, so no extra filter was needed.
+- [x] Messages: Enter, Leave, MouseMove, MouseButton, MouseWheel (vertical and horizontal). Send-loop move coalescing (consecutive moves → latest only, order with other messages kept).
+- [x] `InputInjector` (client): absolute move with `ceil(p·65536/size)` normalization, buttons, wheel, `dwExtraInfo` marker. Tracks held buttons and releases them on Leave, disconnect, heartbeat timeout and exit.
+- [x] **Temporary dev switch:** Ctrl+Alt+Shift+→ / ← (entry at the centre of the client's primary monitor). Edges arrive in Phase 4.
+- [x] **Emergency hotkey** Ctrl+Alt+Shift+Esc, detected in the keyboard hook: forces Local and sends Leave (the client releases held buttons). Hotkey key presses and releases are suppressed.
+- [x] No switching while a mouse button is held (emergency excepted). Disconnect while Remote forces Local. Session lock forces Local (brought forward from Phase 3).
+- [x] Unit tests: normalization lands on every pixel (truncating or rounding), clamping incl. non-rectangular layouts, Win32 struct sizes, new message validation. Loopback: client reports screens, input arrives in order, moves coalesce with the latest winning, disconnect event.
 
 Two-PC test checklist:
 1. Connected. Press the dev switch → PC-A's cursor parks, PC-B's cursor moves smoothly with the physical mouse.
