@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/Solution Items/">
     <File Path="app-spec.md" />
+    <File Path="dev-plan.md" />
   </Folder>
   <Project Path="DeviceShare/DeviceShare.csproj" />
 </Solution>
