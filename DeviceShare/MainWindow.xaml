@@ -132,15 +132,20 @@
                         <Border Background="#F6F8FA" CornerRadius="4" Padding="12,10" Margin="0,14,0,0">
                             <StackPanel>
                                 <TextBlock x:Name="RemoteModeText" FontWeight="SemiBold" Foreground="#0969DA" Margin="0,0,0,6" Visibility="Collapsed" />
-                                <Button Content="Arrange screens…" Click="ArrangeScreens_Click" HorizontalAlignment="Left" Margin="0,0,0,6" />
+                                <TextBlock x:Name="PausedText" FontWeight="SemiBold" Foreground="#9A6700" Margin="0,0,0,6" Visibility="Collapsed"
+                                           Text="Switching is paused: the mouse and keyboard stay on this computer." />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <Button Content="Arrange screens…" Click="ArrangeScreens_Click" Margin="0,0,8,0" />
+                                    <Button x:Name="PauseButton" Content="Pause switching" Click="PauseButton_Click" />
+                                </StackPanel>
                                 <TextBlock x:Name="LayoutSummaryText" Style="{StaticResource Muted}" Foreground="#1F2328" Margin="0,0,0,6" />
                                 <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,8" TextWrapping="Wrap" />
                                 <TextBlock Style="{StaticResource Muted}">
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the next computer" /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back here" /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+S" /><Run Text="  pause or resume switching" /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Ctrl+Alt+Shift+Esc" /><Run Text="  emergency: always returns control here" />
                                 </TextBlock>
-                                <TextBlock x:Name="NoticeText" Style="{StaticResource Muted}" Foreground="#9A6700" Margin="0,6,0,0" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -153,6 +158,8 @@
                             <TextBox x:Name="ServerAddressBox" Padding="4,3" VerticalContentAlignment="Center" />
                         </DockPanel>
                     </StackPanel>
+
+                    <TextBlock x:Name="NoticeText" Style="{StaticResource Muted}" Foreground="#9A6700" Margin="0,8,0,0" Visibility="Collapsed" />
                 </StackPanel>
             </Border>
 
@@ -184,6 +191,20 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- Settings -->
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Heading}" Text="Settings" />
+                    <CheckBox x:Name="ShareClipboardCheck" Content="Share copied text with the connected computers"
+                              Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
+                    <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="20,2,0,10"
+                               Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
+                    <CheckBox x:Name="AutostartCheck" Content="Start with Windows" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
+                    <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="20,2,0,0"
+                               Text="Starts in the notification area. Closing this window keeps DeviceShare running there; use Exit in its menu to quit." />
                 </StackPanel>
             </Border>
 

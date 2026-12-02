@@ -34,6 +34,12 @@ public sealed class AppConfig
     /// </summary>
     public List<LayoutLink> Layout { get; set; } = [];
 
+    /// <summary>
+    /// Send this computer's copied text to connected computers and accept theirs. Off by default:
+    /// the clipboard often holds passwords. Text only flows between computers that both have it on.
+    /// </summary>
+    public bool ShareClipboard { get; set; }
+
     /// <summary>How long (ms) the cursor must push against a switch edge before control moves.</summary>
     public int SwitchDelayMs { get; set; } = DefaultSwitchDelayMs;
 

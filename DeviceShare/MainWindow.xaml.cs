@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     private readonly InputCapture _capture;
     private readonly DeviceDiscovery _discovery;
     private readonly DispatcherTimer _clock;
-    private readonly bool _initializing;
+    private bool _initializing;
     private ConnectionStatus _status;
     private DateTime _noticeUntilUtc;
 
@@ -51,17 +51,14 @@ public partial class MainWindow : Window
         EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
             $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
 
-        // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
-        var portSuffix = config.Port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{config.Port}");
-        var addresses = ConnectionManager.GetLocalIPv4Addresses();
-        AddressList.ItemsSource = addresses.Select(a => new AddressRow(a.Address + portSuffix, a.InterfaceName)).ToList();
-        ListeningText.Text = addresses.Count > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"Port {config.Port}. Enter one of these addresses on the other computer:")
-            : string.Create(CultureInfo.InvariantCulture, $"Port {config.Port}. No network address found. Check the network connection.");
+        ShareClipboardCheck.IsChecked = config.ShareClipboard;
+        AutostartCheck.IsChecked = Autostart.IsEnabled();
+        RefreshAddresses();
 
         _status = connections.Status;
         connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
         capture.ModeChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
+        capture.PausedChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
         capture.Notice += message => Dispatcher.InvokeAsync(() => ShowNotice(message));
         discovery.ServersChanged += () => Dispatcher.InvokeAsync(() => Render(_status));
 
@@ -72,6 +69,60 @@ public partial class MainWindow : Window
         Render(_status);
         _initializing = false;
     }
+
+    /// <summary>When false (the default), closing the window only hides it to the tray.</summary>
+    public bool AllowClose { get; set; }
+
+    /// <summary>Raised the first time the window is hidden to the tray instead of closing.</summary>
+    public event Action? HiddenToTray;
+
+    /// <summary>Lists this computer's LAN addresses (again after a network change). UI thread.</summary>
+    public void RefreshAddresses()
+    {
+        // Copy what the client should type: the bare IP on the default port, otherwise IP:port.
+        var port = _configuration.Config.Port;
+        var portSuffix = port == AppConfig.DefaultPort ? "" : string.Create(CultureInfo.InvariantCulture, $":{port}");
+        var addresses = ConnectionManager.GetLocalIPv4Addresses();
+        AddressList.ItemsSource = addresses.Select(a => new AddressRow(a.Address + portSuffix, a.InterfaceName)).ToList();
+        ListeningText.Text = addresses.Count > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"Port {port}. Enter one of these addresses on the other computer:")
+            : string.Create(CultureInfo.InvariantCulture, $"Port {port}. No network address found. Check the network connection.");
+    }
+
+    /// <summary>Shows a short message for 5 seconds. UI thread.</summary>
+    public void ShowNotice(string message)
+    {
+        NoticeText.Text = message;
+        _noticeUntilUtc = DateTime.UtcNow.AddSeconds(5);
+        Render(_status);
+    }
+
+    /// <summary>Brings the window back from the tray (or from behind other windows).</summary>
+    public void ShowFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!AllowClose)
+        {
+            e.Cancel = true; // keep running in the tray; Exit is in the tray menu
+            Hide();
+            if (!_hiddenOnce)
+            {
+                _hiddenOnce = true;
+                HiddenToTray?.Invoke();
+            }
+        }
+
+        base.OnClosing(e);
+    }
+
+    private bool _hiddenOnce;
 
     private void Render(ConnectionStatus status)
     {
@@ -84,7 +135,7 @@ public partial class MainWindow : Window
 
         var (text, color) = status.State switch
         {
-            ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", Green),
+            ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", QualityBrush(status.LatencyMs)),
             ConnectionState.Pairing => ($"Pairing with {status.PeerName}", Blue),
             ConnectionState.Listening => ("Waiting for clients to connect", Amber),
             ConnectionState.Connecting => ("Connecting…", Amber),
@@ -111,6 +162,8 @@ public partial class MainWindow : Window
         // Server: where the mouse is, and short-lived notices.
         RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
         RemoteModeText.Text = $"The mouse and keyboard are on {_capture.RemoteName ?? "another computer"}.";
+        PausedText.Visibility = _capture.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        PauseButton.Content = _capture.IsPaused ? "Resume switching" : "Pause switching";
         NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
 
         // Client.
@@ -149,7 +202,7 @@ public partial class MainWindow : Window
                 .Select(d =>
                 {
                     if (connected.TryGetValue(d.DeviceId, out var peer))
-                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}", Green, "Disconnect", true, true, null);
+                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null);
                     if (_connections.IsBlocked(d.DeviceId))
                         return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null);
                     return new DeviceRow(d.DeviceId, d.Name, d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}",
@@ -176,7 +229,7 @@ public partial class MainWindow : Window
                     var pairedText = paired is null ? "not paired yet" : "paired";
 
                     if (connected.ContainsKey(id))
-                        return new DeviceRow(id, name, $"Connected · {address}", Green, "Connected", false, true, address);
+                        return new DeviceRow(id, name, $"Connected · {address}{FormatLatency(connected[id].LatencyMs)}", QualityBrush(connected[id].LatencyMs), "Connected", false, true, address);
                     if (heard is not null)
                         return new DeviceRow(id, name, $"On this network · {address} · {pairedText}", Blue, "Connect", true, paired is not null, address);
                     return new DeviceRow(id, name, address is null ? "Not found on this network" : $"Not found on this network · last at {address}",
@@ -271,13 +324,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowNotice(string message)
-    {
-        NoticeText.Text = message;
-        _noticeUntilUtc = DateTime.UtcNow.AddSeconds(5);
-        Render(_status);
-    }
-
     private void PairButton_Click(object sender, RoutedEventArgs e) => _connections.OpenPairingWindow();
 
     private async void CopyAddress_Click(object sender, RoutedEventArgs e)
@@ -320,8 +366,41 @@ public partial class MainWindow : Window
 
     private void CancelPairing_Click(object sender, RoutedEventArgs e) => _connections.CancelPairing();
 
+    private void PauseButton_Click(object sender, RoutedEventArgs e) => _capture.SetPaused(!_capture.IsPaused);
+
+    private void ShareClipboard_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var share = ShareClipboardCheck.IsChecked == true;
+        _configuration.Update(c => c.ShareClipboard = share);
+        Logging.Log.Info($"Clipboard sharing {(share ? "on" : "off")}.");
+    }
+
+    private void Autostart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        if (Autostart.SetEnabled(AutostartCheck.IsChecked == true) is { } error)
+            ShowNotice(error);
+
+        _initializing = true; // show what the registry really says, without re-entering
+        AutostartCheck.IsChecked = Autostart.IsEnabled();
+        _initializing = false;
+    }
+
+    /// <summary>" · 1.2 ms, good", or "" until the first round trip.</summary>
     private static string FormatLatency(double? ms) =>
-        ms is { } value ? string.Create(CultureInfo.InvariantCulture, $" · {value:0.0} ms") : "";
+        Latency.Describe(ms) is { Length: > 0 } text ? " · " + text : "";
+
+    private static Brush QualityBrush(double? ms) => Latency.Classify(ms) switch
+    {
+        LatencyQuality.Fair => Amber,
+        LatencyQuality.Poor => Red,
+        _ => Green,
+    };
 
     private static int SecondsUntil(DateTime? utc, DateTime now) =>
         utc is { } t ? Math.Max(0, (int)Math.Ceiling((t - now).TotalSeconds)) : 0;
