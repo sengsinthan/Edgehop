@@ -9,5 +9,5 @@ namespace Edgehop.Update;
 internal static class UpdateKey
 {
     /// <summary>ECDSA P-256 SubjectPublicKeyInfo, Base64.</summary>
-    public static readonly string? PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEozSjZrXprUTdVi4YRMlehDBJqGGBc93cN8FgboXvEp3YZxMawcwwuM5/MtrtMagm1bVZ52JTeHteiMlTq7owXQ==";
+    public static readonly string? PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhhKrz3dHuXnwQhUDKUEEB91aoiBdZN2P+KTHh9VhWcvHTRZPw08sOgVGn0LsTVsdp7jdkBIIDiTwpKF/Nhikcg==";
 }
