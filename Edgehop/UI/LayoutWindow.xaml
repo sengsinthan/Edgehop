@@ -8,6 +8,8 @@
     <DockPanel Margin="20">
         <TextBlock DockPanel.Dock="Top" Style="{StaticResource Muted}" Margin="0,0,0,12"
                    Text="Drag the screens so they touch where you move the mouse from one computer to the next. A screen that touches nothing can only be reached with Ctrl+Alt+Shift+→. One computer per side." />
+        <TextBlock DockPanel.Dock="Top" x:Name="HiddenText" Style="{StaticResource Muted}" Margin="0,-4,0,12"
+                   TextWrapping="Wrap" Visibility="Collapsed" />
 
         <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
             <Button DockPanel.Dock="Right" x:Name="SaveButton" Content="Save" IsDefault="True" Click="Save_Click" MinWidth="88" />

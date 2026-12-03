@@ -161,6 +161,22 @@ public static class ScreenLayout
         return result;
     }
 
+    /// <summary>
+    /// The editor shows only the computers in <paramref name="shown"/>. Its <paramref name="edited"/>
+    /// links, plus each <paramref name="saved"/> link to or from a hidden computer whose sides
+    /// are still free on both ends. A side the editor has filled wins over a hidden neighbour.
+    /// </summary>
+    public static List<LayoutLink> KeepHidden(IReadOnlyList<LayoutLink> saved, IReadOnlyList<LayoutLink> edited, IReadOnlySet<Guid> shown)
+    {
+        var taken = edited.Select(l => (l.From, l.Edge)).ToHashSet();
+        var result = edited.ToList();
+        result.AddRange(saved.Where(l =>
+            (!shown.Contains(l.From) || !shown.Contains(l.To))
+            && !taken.Contains((l.From, l.Edge))
+            && !taken.Contains((l.To, ScreenManager.Opposite(l.Edge)))));
+        return result;
+    }
+
     public static List<LayoutLink> RemoveDevice(IReadOnlyList<LayoutLink> links, Guid device) =>
         links.Where(l => l.From != device && l.To != device).ToList();
 
