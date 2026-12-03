@@ -223,9 +223,9 @@ Edgehop/                             WPF app, net11.0-windows
   Logging/
     Log.cs
   UI/                                LayoutWindow (screen arrangement editor), TrayIcon, ClipboardSync
-  Update/                            planned (Phases 7–8)
-    UpdateChecker.cs                 pure: release JSON, versions, checksums, signature
-    Updater.cs                       schedule, HTTP, download, hand-over to setup
+  Update/                            update check (Phase 7); install planned (Phase 8)
+    UpdateChecker.cs                 pure: release JSON, versions, repository, size cap (checksums, signature: Phase 8)
+    Updater.cs                       schedule, HTTP, offer and skip (download, hand-over to setup: Phase 8)
     UpdateKey.cs                     public key for update signatures
 Edgehop.Tests/                       xUnit, net11.0-windows, references Edgehop
   ProtocolTests.cs
@@ -239,7 +239,7 @@ installer/
 ```
 
 **Data locations**
-- Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size).
+- Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size, update check on/off, skipped update version, last run version).
 - Certificate: `%AppData%\Edgehop\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
 - Logs: `%LocalAppData%\Edgehop\logs\yyyyMMdd.log`, 7 days kept.
 - Updates (planned, Phase 8): downloaded setup in `%LocalAppData%\Edgehop\updates\`, emptied before each download; the silent setup's log in the logs folder.
@@ -282,7 +282,7 @@ installer/
 | 4 | Edge switching | **MVP:** the right edge goes to the client and the left edge returns, with mapping, dwell, and corners. |
 | 5 | Device management | Discovery, 3+ computers, drag-and-drop layout, pair/unpair, remembered devices. |
 | 6 | Extras | Clipboard, disable hotkey, latency, autostart, tray, robust reconnect. |
-| 7 | Update check (planned) | A newer GitHub release is announced in the window and tray; skip and opt-out work. |
+| 7 | Update check | A newer GitHub release is announced in the window and tray; skip and opt-out work. |
 | 8 | One-click update (planned) | A signed release installs silently and Edgehop restarts; unsigned or changed files are refused. |
 
 Each phase ends with: build passes, unit tests pass, the manual two-PC checklist passes, a summary of what was implemented and its limitations, then **wait for confirmation**.
@@ -425,19 +425,19 @@ Checklist: clipboard copy both directions (only when enabled on both), the pause
 
 ### Automatic updates (Phases 7–8): design
 
-Status: planned, not started. Phase 7 finds and announces new releases; Phase 8 installs them with one click. Phase 7 is useful on its own, and Phase 8 builds on it.
+Status: Phase 7 done, Phase 8 planned. Phase 7 finds and announces new releases; Phase 8 installs them with one click. Phase 7 is useful on its own, and Phase 8 builds on it.
 
 **Why built in, not a framework.** Velopack/Squirrel would add a third-party dependency (ruled out in §5) and replace the Inno installer. ClickOnce doesn't suit a self-contained single-file app. The existing pieces already do most of the work: GitHub Releases host the files, and the setup installs per user, without admin rights, and can run silently. The updater uses only `HttpClient`, `System.Text.Json` and `System.Security.Cryptography`.
 
-**Source.** `GET https://api.github.com/repos/sengsinthan/Edgehop/releases/latest`. That endpoint already leaves out drafts and pre-releases, so a release can be tested as a pre-release before anyone is offered it. Headers: `Accept: application/vnd.github+json` and `User-Agent: Edgehop/<version>` (GitHub requires a User-Agent; it carries nothing about the device or user). Timeout 15 s, response capped at 1 MB. Fields used: `tag_name`, `html_url`, and `assets[]` (`name`, `size`, `browser_download_url`). The repository is a constant; the `EDGEHOP_UPDATE_REPO` environment variable (`owner/name`) overrides it for testing against a fork. That is safe because Phase 8 installs only files signed with the embedded key.
+**Source.** `GET https://api.github.com/repos/sengsinthan/Edgehop/releases/latest`. That endpoint already leaves out drafts and pre-releases, so a release can be tested as a pre-release before anyone is offered it. Headers: `Accept: application/vnd.github+json` and `User-Agent: Edgehop/<version>` (GitHub requires a User-Agent; it carries nothing about the device or user). Timeout 15 s, response capped at 1 MB. Fields used: `tag_name`, `draft` and `prerelease` (both must be false); Phase 8 adds `assets[]` (`name`, `size`, `browser_download_url`). The release page link is built from the repository and the tag (`https://github.com/<repo>/releases/tag/<tag>`), not taken from the response, so only an HTTPS GitHub page is ever opened. The repository is a constant; the `EDGEHOP_UPDATE_REPO` environment variable (`owner/name`) overrides it for testing against a fork. That is safe because Phase 8 installs only files signed with the embedded key.
 
 **Version.** The tag must look like `v1.2.3`; anything else is ignored. The current version is the assembly's informational version without the `+commit` suffix. Only a strictly higher version is offered (`System.Version` comparison), so the updater never downgrades.
 
-**When.** First check 1 minute after start (startup stays fast, and an autostart at login has a network by then), then every 24 hours, plus a "Check for updates" button in Settings. Unattended checks fail quietly: a log line at Info, nothing shown. Only the button shows an error. 24 hours stays far below GitHub's 60 unauthenticated requests per hour per IP, even with many PCs behind one NAT address. `HttpClient` uses the system proxy. All of it runs on the thread pool with results posted to the UI dispatcher, and none of it touches the hook thread.
+**When.** First check 1 minute after start (startup stays fast, and an autostart at login has a network by then), then whenever 24 hours have passed since the last check (an hourly timer compares wall-clock time, so a PC that sleeps every night still checks daily), plus a "Check now" button in Settings. The button works even with automatic checks turned off, and clears "Skip this version" for the version it finds. Unattended checks fail quietly: a log line at Info, nothing shown. Only the button shows an error. 24 hours stays far below GitHub's 60 unauthenticated requests per hour per IP, even with many PCs behind one NAT address. `HttpClient` uses the system proxy. All of it runs on the thread pool with results posted to the UI dispatcher, and none of it touches the hook thread.
 
 **Config** (`config.json`): `CheckForUpdates` (default true; Settings explains that it contacts GitHub), `SkippedUpdateVersion` ("Skip this version"), `LastRunVersion` (to say "Updated to 1.2.0" once after any upgrade, automatic or manual).
 
-**Announcing (Phase 7).** A banner at the top of the main window: "Edgehop 1.2.0 is available · Release notes · Download · Skip this version". Release notes and Download open `html_url`. A tray balloon appears once per version per session, and the tray menu gets "Update to 1.2.0…". Never installed without a click: if the server restarts mid-session, every client loses the mouse and keyboard.
+**Announcing (Phase 7).** A banner at the top of the main window: "Edgehop 1.2.0 is available · Open download page · Skip this version". The download page is the release page (notes and files). A tray balloon appears once per version per session (clicking it opens the window), and the tray menu gets "Edgehop 1.2.0 is available…", which also opens the window. Never installed without a click: if the server restarts mid-session, every client loses the mouse and keyboard.
 
 **Installing (Phase 8).**
 1. **Files.** The release must have `Edgehop-Setup-<version>.exe`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`, the setup's version must equal the tag, and its size must be at most 200 MB. If anything is missing, the banner falls back to Download (Phase 7 behaviour).
@@ -458,18 +458,18 @@ Status: planned, not started. Phase 7 finds and announces new releases; Phase 8 
 ### Phase 7: Update check and notification
 
 Tasks:
-- [ ] `Update/UpdateChecker.cs` (pure, static): parse the release JSON, parse and compare versions, pick the setup asset and checksum files by name.
-- [ ] `Update/Updater.cs`: `HttpClient` request, the 1-minute and 24-hour schedule, "Check now", the `EDGEHOP_UPDATE_REPO` override. Raises an event with the newer release, if any.
-- [ ] Config: `CheckForUpdates`, `SkippedUpdateVersion`, `LastRunVersion` (with the "Updated to" balloon).
-- [ ] UI: main-window banner (Release notes, Download, Skip this version), tray balloon and menu item, Settings toggle and "Check for updates" button, current version shown in Settings.
-- [ ] Unit tests: version parsing (tags, informational version with `+commit`) and comparison, release JSON (valid, missing fields, missing assets, malformed, oversized), skipped-version logic.
+- [x] `Update/UpdateChecker.cs` (pure, static): parse the release JSON, parse and compare versions, read the response with a size cap.
+- [x] `Update/Updater.cs`: `HttpClient` request, the 1-minute and 24-hour schedule, "Check now", the `EDGEHOP_UPDATE_REPO` override. Raises an event with the newer release, if any.
+- [x] Config: `CheckForUpdates`, `SkippedUpdateVersion`, `LastRunVersion` (with the "Updated to" balloon).
+- [x] UI: main-window banner (Open download page, Skip this version), tray balloon and menu item, Settings toggle and "Check for updates" button, current version shown in Settings.
+- [x] Unit tests: version parsing (tags, informational version with `+commit`) and comparison, release JSON (valid, missing fields, drafts and pre-releases, malformed, oversized), the repository override, skipped-version and "updated to" logic.
 
 Checklist (two PCs, a test repository through `EDGEHOP_UPDATE_REPO`): a pre-release isn't offered; a newer release appears in the banner and the tray within about a minute on both PCs; Skip hides it until a newer one; with checking off, the log shows no requests; offline, nothing is shown, and the button shows an error; an equal or older release isn't offered.
 
 ### Phase 8: One-click install
 
 Tasks:
-- [ ] `UpdateChecker`: parse `SHA256SUMS.txt` (LF and CRLF, case-insensitive hash, exact file names, duplicate names rejected), verify the ECDSA signature, match the setup's hash.
+- [ ] `UpdateChecker`: pick the setup and checksum files from `assets[]` by name; parse `SHA256SUMS.txt` (LF and CRLF, case-insensitive hash, exact file names, duplicate names rejected), verify the ECDSA signature, match the setup's hash.
 - [ ] `Updater`: download with progress and Cancel, size checks, verification, then the exit-and-hand-over sequence in `App.OnExit`.
 - [ ] `Update/UpdateKey.cs` with the public key; `installer\new-update-key.ps1`; `installer\release.ps1` (build, zip, sums, signature); `.gitignore` `*.key`.
 - [ ] `Edgehop.iss`: the `skipifnotsilent` `[Run]` entry that restarts the app with `--tray`.

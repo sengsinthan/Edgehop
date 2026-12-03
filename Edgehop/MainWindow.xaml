@@ -39,6 +39,28 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20,20,20,4">
 
+            <!-- Update (shown only while a newer version is offered) -->
+            <materialDesign:Card x:Name="UpdatePanel" Visibility="Collapsed" BorderThickness="2"
+                                 BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
+                <materialDesign:Card.Style>
+                    <Style TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
+                        <Setter Property="Padding" Value="20,16" />
+                        <Setter Property="Margin" Value="0,0,0,16" />
+                    </Style>
+                </materialDesign:Card.Style>
+                <StackPanel>
+                    <StackPanel Style="{StaticResource CardHeader}">
+                        <materialDesign:PackIcon Kind="Update" Style="{StaticResource HeadingIcon}" />
+                        <TextBlock x:Name="UpdateTitle" Style="{StaticResource Heading}" />
+                    </StackPanel>
+                    <TextBlock x:Name="UpdateDetailText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Open download page" Click="OpenUpdatePage_Click" Margin="0,0,8,0" />
+                        <Button Content="Skip this version" Style="{StaticResource MaterialDesignFlatButton}" Click="SkipUpdate_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </materialDesign:Card>
+
             <!-- Pairing (shown only while pairing) -->
             <materialDesign:Card x:Name="PairingPanel" Visibility="Collapsed" BorderThickness="2"
                                  BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
@@ -232,8 +254,16 @@
                     <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
                     <CheckBox x:Name="AutostartCheck" Content="Start with Windows" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
-                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,0"
+                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Starts in the notification area. Closing this window keeps Edgehop running there; use Exit in its menu to quit." />
+                    <CheckBox x:Name="CheckForUpdatesCheck" Content="Check for updates" Checked="CheckForUpdates_Changed" Unchecked="CheckForUpdates_Changed" />
+                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,8"
+                               Text="Once a day, Edgehop asks GitHub whether a newer version is out and tells you here. It sends nothing about this computer, and never installs anything by itself." />
+                    <StackPanel Orientation="Horizontal" Margin="30,0,0,0">
+                        <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <Button x:Name="CheckNowButton" Content="Check now" Style="{StaticResource MaterialDesignOutlinedButton}" Click="CheckNow_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="CheckResultText" Style="{StaticResource Muted}" Margin="30,6,0,0" Visibility="Collapsed" />
                 </StackPanel>
             </materialDesign:Card>
 

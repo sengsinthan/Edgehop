@@ -17,7 +17,8 @@ public enum TrayState
 
 /// <summary>
 /// The notification-area icon: its colour shows the state, double-click opens the window, the menu
-/// has Open, Pause switching (server) and Exit. Closing the window only hides it; Exit quits.
+/// has Open, Pause switching (server), a newer version when one is out, and Exit. Closing the window
+/// only hides it; Exit quits.
 /// </summary>
 public sealed partial class TrayIcon : IDisposable
 {
@@ -25,8 +26,10 @@ public sealed partial class TrayIcon : IDisposable
 
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ToolStripMenuItem _pauseItem;
+    private readonly Forms.ToolStripMenuItem _updateItem;
     private readonly Dictionary<TrayState, Icon> _icons;
     private readonly Action<bool> _setPaused;
+    private Action? _balloonClicked;
 
     public TrayIcon(Action open, Action<bool> setPaused, Action exit)
     {
@@ -35,13 +38,15 @@ public sealed partial class TrayIcon : IDisposable
 
         _pauseItem = new Forms.ToolStripMenuItem("Pause switching (Ctrl+Alt+Shift+S)");
         _pauseItem.Click += (_, _) => _setPaused(!_pauseItem.Checked);
+        _updateItem = new Forms.ToolStripMenuItem { Visible = false };
+        _updateItem.Click += (_, _) => open(); // the window's banner has the actions
 
         var menu = new Forms.ContextMenuStrip();
         var openItem = new Forms.ToolStripMenuItem("Open Edgehop") { Font = new Font(Forms.Control.DefaultFont, FontStyle.Bold) };
         openItem.Click += (_, _) => open();
         var exitItem = new Forms.ToolStripMenuItem("Exit");
         exitItem.Click += (_, _) => exit();
-        menu.Items.AddRange([openItem, _pauseItem, new Forms.ToolStripSeparator(), exitItem]);
+        menu.Items.AddRange([openItem, _pauseItem, _updateItem, new Forms.ToolStripSeparator(), exitItem]);
 
         _icon = new Forms.NotifyIcon
         {
@@ -55,6 +60,13 @@ public sealed partial class TrayIcon : IDisposable
             if (e.Button == Forms.MouseButtons.Left)
                 open();
         };
+        _icon.BalloonTipClicked += (_, _) =>
+        {
+            var clicked = _balloonClicked;
+            _balloonClicked = null;
+            clicked?.Invoke();
+        };
+        _icon.BalloonTipClosed += (_, _) => _balloonClicked = null;
     }
 
     public void Update(TrayState state, string tooltip, bool isServer, bool paused)
@@ -65,8 +77,19 @@ public sealed partial class TrayIcon : IDisposable
         _pauseItem.Checked = paused;
     }
 
-    public void ShowBalloon(string title, string text) =>
+    /// <summary>A notification; <paramref name="clicked"/> runs if the user clicks it.</summary>
+    public void ShowBalloon(string title, string text, Action? clicked = null)
+    {
+        _balloonClicked = clicked;
         _icon.ShowBalloonTip(5000, title, text, Forms.ToolTipIcon.Info);
+    }
+
+    /// <summary>Shows "Edgehop 1.2.0 is available…" in the menu, or hides it (null).</summary>
+    public void SetUpdate(string? version)
+    {
+        _updateItem.Visible = version is not null;
+        _updateItem.Text = version is null ? "" : $"Edgehop {version} is available…";
+    }
 
     public void Dispose()
     {

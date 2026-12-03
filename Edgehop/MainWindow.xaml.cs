@@ -9,6 +9,7 @@ using Edgehop.Input;
 using Edgehop.Network;
 using Edgehop.Screens;
 using Edgehop.Security;
+using Edgehop.Update;
 
 namespace Edgehop;
 
@@ -25,13 +26,14 @@ public partial class MainWindow : Window
     private readonly ConnectionManager _connections;
     private readonly InputCapture _capture;
     private readonly DeviceDiscovery _discovery;
+    private readonly Updater _updater;
     private readonly DispatcherTimer _clock;
     private bool _initializing;
     private ConnectionStatus _status;
     private DateTime _noticeUntilUtc;
 
     public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
-        DeviceDiscovery discovery)
+        DeviceDiscovery discovery, Updater updater)
     {
         _initializing = true;
         InitializeComponent();
@@ -40,6 +42,7 @@ public partial class MainWindow : Window
         _connections = connections;
         _capture = capture;
         _discovery = discovery;
+        _updater = updater;
         var config = configuration.Config;
 
         NameText.Text = config.DisplayName;
@@ -54,6 +57,10 @@ public partial class MainWindow : Window
 
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
         AutostartCheck.IsChecked = Autostart.IsEnabled();
+        CheckForUpdatesCheck.IsChecked = config.CheckForUpdates;
+        VersionText.Text = updater.CurrentVersion is { } version ? $"Version {version.ToString(3)}" : "Development build";
+        CheckNowButton.IsEnabled = updater.CurrentVersion is not null;
+        ShowUpdate(updater.Offered);
         RefreshAddresses();
 
         _status = connections.Status;
@@ -391,6 +398,70 @@ public partial class MainWindow : Window
         _initializing = true; // show what the registry really says, without re-entering
         AutostartCheck.IsChecked = Autostart.IsEnabled();
         _initializing = false;
+    }
+
+    /// <summary>Shows the update banner for a newer release, or hides it (null). UI thread.</summary>
+    public void ShowUpdate(ReleaseInfo? release)
+    {
+        _offered = release;
+        UpdatePanel.Visibility = release is null ? Visibility.Collapsed : Visibility.Visible;
+        if (release is null)
+            return;
+
+        UpdateTitle.Text = $"Edgehop {release.DisplayVersion} is available";
+        UpdateDetailText.Text = $"You have {_updater.CurrentVersion?.ToString(3)}. The download page has what's new and the setup. Close Edgehop from its tray icon before you run it.";
+    }
+
+    private ReleaseInfo? _offered;
+
+    private void OpenUpdatePage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_offered is null)
+            return;
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_offered.Page.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Logging.Log.Warn("Couldn't open the download page.", ex);
+            ShowNotice($"Couldn't open the browser. The download page is {_offered.Page.AbsoluteUri}");
+        }
+    }
+
+    private void SkipUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_offered is not null)
+            _updater.Skip(_offered);
+    }
+
+    private void CheckForUpdates_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_initializing)
+            _updater.SetEnabled(CheckForUpdatesCheck.IsChecked == true);
+    }
+
+    private async void CheckNow_Click(object sender, RoutedEventArgs e)
+    {
+        CheckNowButton.IsEnabled = false;
+        CheckResultText.Visibility = Visibility.Visible;
+        CheckResultText.Text = "Checking…";
+        try
+        {
+            var release = await _updater.CheckNowAsync();
+            CheckResultText.Text = release is null
+                ? "Edgehop is up to date."
+                : $"Edgehop {release.DisplayVersion} is available. See the top of this window.";
+        }
+        catch (UpdateCheckException ex)
+        {
+            CheckResultText.Text = ex.Message;
+        }
+        finally
+        {
+            CheckNowButton.IsEnabled = true;
+        }
     }
 
     /// <summary>" · 1.2 ms, good", or "" until the first round trip.</summary>

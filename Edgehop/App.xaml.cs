@@ -7,6 +7,7 @@ using Edgehop.Logging;
 using Edgehop.Network;
 using Edgehop.Security;
 using Edgehop.UI;
+using Edgehop.Update;
 using Microsoft.Win32;
 
 namespace Edgehop;
@@ -30,6 +31,8 @@ public partial class App : Application
     private ClipboardSync? _clipboard;
     private TrayIcon? _tray;
     private MainWindow? _window;
+    private Updater? _updater;
+    private Version? _announcedUpdate; // the tray balloon appears once per version per session
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -80,6 +83,7 @@ public partial class App : Application
         _discovery = new DeviceDiscovery(configuration);
         _capture = new InputCapture(_connections, configuration);
         _clipboard = new ClipboardSync(configuration, _connections, Dispatcher);
+        _updater = new Updater(configuration);
 
         // Client: inject what the server sends; never leave buttons held when the link drops.
         // Server: take control back when the link drops or the session locks.
@@ -93,7 +97,7 @@ public partial class App : Application
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
-        _window = new MainWindow(configuration, _certificate, _connections, _capture, _discovery);
+        _window = new MainWindow(configuration, _certificate, _connections, _capture, _discovery, _updater);
         MainWindow = _window;
         _clipboard.Notice += _window.ShowNotice;
 
@@ -103,6 +107,8 @@ public partial class App : Application
         _connections.StatusChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _capture.ModeChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _capture.PausedChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
+        _updater.OfferChanged += () => Dispatcher.InvokeAsync(OnUpdateOfferChanged);
+        AnnounceUpgrade();
 
         // A second start (double-clicking the exe again) brings this window up.
         _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
@@ -117,6 +123,7 @@ public partial class App : Application
         _connections.Start();
         _discovery.Start(); // server: announce; client: listen for servers
         _clipboard.Start();
+        _updater.Start();
         UpdateTray();
     }
 
@@ -139,6 +146,7 @@ public partial class App : Application
             NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
             _showWindowWait?.Unregister(null);
             _showWindowEvent?.Dispose();
+            _updater?.Dispose();
             _tray?.Dispose();
             _clipboard?.Dispose();
             _capture?.Stop();
@@ -204,6 +212,40 @@ public partial class App : Application
             };
 
         _tray.Update(TrayIcon.GetState(status.State, remote, paused), $"Edgehop: {text}", isServer, paused);
+    }
+
+    /// <summary>A newer version was found, skipped, or checks were turned off: banner, tray menu, and a balloon once per version.</summary>
+    private void OnUpdateOfferChanged()
+    {
+        var offered = _updater?.Offered;
+        _window?.ShowUpdate(offered);
+        _tray?.SetUpdate(offered?.DisplayVersion);
+
+        if (offered is not null && offered.Version != _announcedUpdate)
+        {
+            _announcedUpdate = offered.Version;
+            _tray?.ShowBalloon($"Edgehop {offered.DisplayVersion} is available", "Click to see what's new.", ShowWindow);
+        }
+    }
+
+    /// <summary>Once after an upgrade (by the updater or by hand): "Edgehop was updated to 1.2.0". Remembers this version.</summary>
+    private void AnnounceUpgrade()
+    {
+        if (_updater?.CurrentVersion is not { } current || _configuration is null)
+            return;
+
+        var version = current.ToString(3);
+        var last = _configuration.Config.LastRunVersion;
+        if (last == version)
+            return;
+
+        if (UpdateChecker.IsUpgrade(last, current))
+        {
+            Log.Info($"Updated from {last} to {version}.");
+            _tray?.ShowBalloon($"Edgehop was updated to {version}", "Everything is set up as before.");
+        }
+
+        _configuration.Update(c => c.LastRunVersion = version);
     }
 
     private void OnPeerDisconnected(Guid deviceId)
