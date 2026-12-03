@@ -72,6 +72,20 @@ public sealed class AppConfig
     /// <summary>The highest Ctrl+Alt+Shift+digit hotkey: one per client a server can have.</summary>
     public const int MaxHotkeyNumber = 8;
 
+    /// <summary>Server: no switching at the screen edges while the program in front confines the cursor (what games do).</summary>
+    public bool PauseWhenCursorConfined { get; set; } = true;
+
+    /// <summary>Server: no switching at the screen edges while the program in front fills its monitor. Off by default: full-screen video would block it too.</summary>
+    public bool PauseInFullScreen { get; set; }
+
+    /// <summary>Server: no switching at the screen edges while one of these programs is in front (exe names, ".exe" optional).</summary>
+    public List<string> NoSwitchApps { get; set; } = [];
+
+    public const double MinPointerSpeed = 0.5;
+    public const double MaxPointerSpeed = 2.0;
+    public const double MinWheelSpeed = 0.5;
+    public const double MaxWheelSpeed = 3.0;
+
     public const int DefaultSwitchDelayMs = 150;
     public const int MaxSwitchDelayMs = 2000;
     public const int DefaultCornerSize = 10;
@@ -94,4 +108,16 @@ public sealed record PairedDevice
     public int ScreenWidth { get; init; }
 
     public int ScreenHeight { get; init; }
+
+    /// <summary>Server only: how fast the mouse moves on this client, 1 = like on the server (<see cref="AppConfig.MinPointerSpeed"/>–<see cref="AppConfig.MaxPointerSpeed"/>).</summary>
+    public double PointerSpeed { get; init; } = 1;
+
+    /// <summary>Server only: how fast the wheel scrolls on this client, 1 = like on the server (<see cref="AppConfig.MinWheelSpeed"/>–<see cref="AppConfig.MaxWheelSpeed"/>).</summary>
+    public double WheelSpeed { get; init; } = 1;
+
+    /// <summary>The peer's network card address ("AA-BB-CC-DD-EE-FF"), learned while connected, for Wake-on-LAN.</summary>
+    public string? MacAddress { get; init; }
+
+    /// <summary>The broadcast address of the network the peer was reached on, where the wake-up packet goes.</summary>
+    public string? WakeBroadcast { get; init; }
 }

@@ -1,6 +1,6 @@
 # Edgehop: Feature Proposals
 
-Status: 1–3 are done (Phase 9, 2026-12-03); 4–8 are **proposed** (2026-12-03). This document says what each feature is and why it's worth doing. The design and tasks are in [dev-plan.md](dev-plan.md), Phases 9–11. Features Edgehop already has (switch delay, corner dead zones, pause, clipboard text, latency, automatic updates) are not repeated here.
+Status: 1–3 are done (Phase 9) and 5, 6 and 8 (Phase 10), both 2026-12-03; 4 and 7 are **proposed** (Phase 11). This document says what each feature is and why it's worth doing. The design and tasks are in [dev-plan.md](dev-plan.md), Phases 9–11. Features Edgehop already has (switch delay, corner dead zones, pause, clipboard text, latency, automatic updates) are not repeated here.
 
 | # | Feature | Value | Effort | Wire change | Phase |
 |---|---|---|---|---|---|
@@ -8,10 +8,10 @@ Status: 1–3 are done (Phase 9, 2026-12-03); 4–8 are **proposed** (2026-12-03
 | 2 | Jump straight to a computer: Ctrl+Alt+Shift+1…8 | High | Small | No | 9 (done) |
 | 3 | On-screen label when control switches | Medium | Small | No | 9 (done) |
 | 4 | Lock the clients when the server locks (opt-in) | High (security) | Small | Yes, protocol v4 | 11 |
-| 5 | No edge switching while a game or full-screen app is in front | Medium | Medium | No | 10 |
-| 6 | Mouse speed and scroll speed per client | Medium | Medium | No | 10 |
+| 5 | No edge switching while a game or full-screen app is in front | Medium | Medium | No | 10 (done) |
+| 6 | Mouse speed and scroll speed per client | Medium | Medium | No | 10 (done) |
 | 7 | Copy images, not just text | Medium | Medium | Yes, protocol v4 | 11 |
-| 8 | Wake-on-LAN for offline computers | Low–medium | Medium | No | 10 |
+| 8 | Wake-on-LAN for offline computers | Low–medium | Medium | No | 10 (done) |
 
 **Recommended order:** 1 and 2 first. Each is small, needs no wire change, and solves a problem that has already happened. 4 is the best security gain. 4 and 7 both change the wire format, so they ship together in one protocol bump (Phase 11): every protocol bump means every PC has to update before they can connect again.
 
