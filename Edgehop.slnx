@@ -7,6 +7,8 @@
   <Folder Name="/installer/">
     <File Path="installer/build.ps1" />
     <File Path="installer/Edgehop.iss" />
+    <File Path="installer/release.ps1" />
+    <File Path="installer/update-signing.cs" />
   </Folder>
   <Project Path="Edgehop.Tests/Edgehop.Tests.csproj" />
   <Project Path="Edgehop/Edgehop.csproj" />

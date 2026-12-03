@@ -105,6 +105,9 @@ public sealed class PeerConnection
     /// <summary>The connection ended for a reason that retrying won't fix (not paired, wrong role, ...).</summary>
     public bool IsFatal { get; private set; }
 
+    /// <summary>The connection ended because the two computers speak different protocol versions (either side noticed).</summary>
+    public bool IsVersionMismatch { get; private set; }
+
     /// <summary>The connection reached <see cref="PeerState.Ready"/> at some point.</summary>
     public bool WasReady { get; private set; }
 
@@ -328,6 +331,7 @@ public sealed class PeerConnection
 
         if (hello.Version != Protocol.Version)
         {
+            IsVersionMismatch = true;
             Close($"The other computer runs an incompatible version (protocol {hello.Version}, this computer {Protocol.Version}). Update both.",
                 RejectReason.Version, fatal: true);
             return;
@@ -444,6 +448,9 @@ public sealed class PeerConnection
 
     private void HandlePeerReject(RejectReason reason)
     {
+        if (reason == RejectReason.Version)
+            IsVersionMismatch = true;
+
         var (text, fatal) = reason switch
         {
             RejectReason.NotPaired => ("Not paired. On the server click \"Pair new device\", then connect again.", true),

@@ -54,9 +54,18 @@
                         <TextBlock x:Name="UpdateTitle" Style="{StaticResource Heading}" />
                     </StackPanel>
                     <TextBlock x:Name="UpdateDetailText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                    <StackPanel x:Name="UpdateProgressPanel" Margin="0,0,0,12" Visibility="Collapsed">
+                        <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="1" Height="6" Margin="0,0,0,6" />
+                        <TextBlock x:Name="UpdateProgressText" Style="{StaticResource Caption}" />
+                    </StackPanel>
+                    <TextBlock x:Name="UpdateErrorText" Style="{StaticResource Muted}" Foreground="{StaticResource WarningText}"
+                               Margin="0,0,0,12" Visibility="Collapsed" />
                     <StackPanel Orientation="Horizontal">
-                        <Button Content="Open download page" Click="OpenUpdatePage_Click" Margin="0,0,8,0" />
-                        <Button Content="Skip this version" Style="{StaticResource MaterialDesignFlatButton}" Click="SkipUpdate_Click" />
+                        <Button x:Name="InstallUpdateButton" Content="Install update" Click="InstallUpdate_Click" Margin="0,0,8,0" />
+                        <Button x:Name="CancelUpdateButton" Content="Cancel" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                Click="CancelUpdate_Click" Margin="0,0,8,0" Visibility="Collapsed" />
+                        <Button x:Name="OpenUpdatePageButton" Content="Open download page" Click="OpenUpdatePage_Click" Margin="0,0,8,0" />
+                        <Button x:Name="SkipUpdateButton" Content="Skip this version" Style="{StaticResource MaterialDesignFlatButton}" Click="SkipUpdate_Click" />
                     </StackPanel>
                 </StackPanel>
             </materialDesign:Card>

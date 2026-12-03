@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Edgehop: a Windows desktop app that shares one physical mouse and keyboard across computers on a LAN (similar to Synergy / Mouse Without Borders). WPF on .NET 11 (`net11.0-windows`), no web shell. The only third-party runtime dependency is MaterialDesignThemes (MaterialDesignInXamlToolkit) for the UI look; add no others. WinForms is referenced only for the tray `NotifyIcon`.
 
 - `app-spec.md` holds the requirements, and `dev-plan.md` holds the design (architecture, wire protocol, Windows limitations, risks, phased tasks with two-PC test checklists). Read the relevant `dev-plan.md` section before implementing a phase. Keep both documents in sync if a design decision changes.
-- Current state: phases 0–7 are implemented, plus an installer. Phase 8 (one-click update install) is designed in `dev-plan.md` but not built. `dev-plan.md` §9 lists what is not planned.
+- Current state: all planned phases (0–8) are implemented, plus an installer. One-click update install (Phase 8) stays off until the update signing key is created and `Edgehop/Update/UpdateKey.cs` is committed (`dev-plan.md`, Signing key). `dev-plan.md` §9 lists what is not planned.
 - Former name: DeviceShare (renamed to Edgehop). A few identifiers deliberately keep it: the certificate's DPAPI entropy (changing it loses every pairing), the discovery magic `DSHR` (wire format), and `AppPaths.FormerName`, used to move old settings and the old Run value on first start (`dev-plan.md` §5).
 
 ## Commands
@@ -19,6 +19,8 @@ dotnet test Edgehop.slnx
 dotnet test Edgehop.slnx --filter "FullyQualifiedName~ScreenManagerTests"   # single class
 dotnet test Edgehop.slnx --filter "FullyQualifiedName~ScreenManagerTests.MethodName"
 .\installer\build.ps1                                                 # dist\Edgehop-Setup-<version>.exe (needs Inno Setup 6)
+.\installer\release.ps1                                               # all release files, with SHA256SUMS.txt signed (needs the signing key)
+dotnet run --file installer\update-signing.cs -- new-key             # once: create the update signing key (asks for a password)
 ```
 
 The solution is `.slnx` (XML). Docs are listed under the `Solution Items` folder there, so add new top-level docs to it.

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Edgehop.Update;
 
@@ -130,6 +131,202 @@ public sealed class UpdateCheckerTests
     public void LatestReleaseUri_IsGitHubsApi()
     {
         Assert.Equal("https://api.github.com/repos/owner/repo/releases/latest", UpdateChecker.LatestReleaseUri(Repo).AbsoluteUri);
+    }
+
+    // ---- Release files (Phase 8) ----
+
+    private static ReleaseInfo Release(params ReleaseAsset[] assets) =>
+        new(new Version(1, 2, 0), new Uri("https://github.com/owner/repo/releases/tag/v1.2.0")) { Assets = assets };
+
+    private static readonly ReleaseAsset[] AllFiles =
+    [
+        new("Edgehop-Setup-1.2.0.exe", 55_605_992),
+        new("Edgehop-1.2.0-win-x64.zip", 75_042_752),
+        new("SHA256SUMS.txt", 182),
+        new("SHA256SUMS.txt.sig", 64),
+    ];
+
+    [Fact]
+    public void ParseRelease_ReadsAssetNamesAndSizes_SkippingMalformedOnes()
+    {
+        var json = """
+            { "tag_name": "v1.2.0", "assets": [
+                { "name": "Edgehop-Setup-1.2.0.exe", "size": 55605992, "browser_download_url": "https://evil.example/x.exe" },
+                { "name": "no size" },
+                { "name": 5, "size": 1 },
+                "not an object",
+                { "name": "SHA256SUMS.txt", "size": 182 } ] }
+            """;
+
+        var release = UpdateChecker.ParseRelease(Encoding.UTF8.GetBytes(json), Repo)!;
+
+        Assert.Equal([new ReleaseAsset("Edgehop-Setup-1.2.0.exe", 55605992), new ReleaseAsset("SHA256SUMS.txt", 182)], release.Assets);
+    }
+
+    [Fact]
+    public void FindInstallFiles_AllThere_BuildsGitHubDownloadUrls()
+    {
+        var files = UpdateChecker.FindInstallFiles(Release(AllFiles), Repo);
+
+        Assert.NotNull(files);
+        Assert.Equal("https://github.com/owner/repo/releases/download/v1.2.0/Edgehop-Setup-1.2.0.exe", files.Setup.Url.AbsoluteUri);
+        Assert.Equal(55_605_992, files.Setup.Size);
+        Assert.Equal("https://github.com/owner/repo/releases/download/v1.2.0/SHA256SUMS.txt", files.Checksums.Url.AbsoluteUri);
+        Assert.Equal("https://github.com/owner/repo/releases/download/v1.2.0/SHA256SUMS.txt.sig", files.Signature.Url.AbsoluteUri);
+    }
+
+    private const string Setup = "Edgehop-Setup-1.2.0.exe";
+
+    private static ReleaseAsset[] Without(string name) => AllFiles.Where(a => a.Name != name).ToArray();
+
+    private static ReleaseAsset[] Replace(string name, ReleaseAsset replacement) => [.. Without(name), replacement];
+
+    public static TheoryData<ReleaseAsset[]> IncompleteReleases() => new()
+    {
+        Without("SHA256SUMS.txt.sig"),                                       // unsigned (like 1.1.0)
+        Without("SHA256SUMS.txt"),
+        Without(Setup),
+        Replace(Setup, new("Edgehop-Setup-1.1.0.exe", 1000)),                // another version's setup
+        Replace(Setup, new(Setup, 0)),
+        Replace(Setup, new(Setup, 201L * 1024 * 1024)),
+        Replace("SHA256SUMS.txt.sig", new("SHA256SUMS.txt.sig", 72)),        // not a P1363 signature
+        Replace("SHA256SUMS.txt", new("SHA256SUMS.txt", 65 * 1024)),
+        Replace("Edgehop-1.2.0-win-x64.zip", new("SHA256SUMS.txt", 182)),    // listed twice
+    };
+
+    [Theory]
+    [MemberData(nameof(IncompleteReleases))]
+    public void FindInstallFiles_MissingOrImplausibleFile_IsNull(ReleaseAsset[] assets)
+    {
+        Assert.Null(UpdateChecker.FindInstallFiles(Release(assets), Repo));
+    }
+
+    // ---- SHA256SUMS.txt ----
+
+    private const string HashA = "82fe2957a5342a7705788636a4bc01c51cfebddd104dc0486324be5873b5abbe";
+    private const string HashB = "d1d5da3121c853ba23c2d8f90f5bae547cd57b3aada3fe81b7651842246b5df0";
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void ParseChecksums_ReadsSha256sumFormat(string newline)
+    {
+        var text = $"{HashA}  Edgehop-1.2.0-win-x64.zip{newline}{HashB.ToUpperInvariant()} *Edgehop-Setup-1.2.0.exe{newline}{newline}";
+
+        var sums = UpdateChecker.ParseChecksums(Encoding.UTF8.GetBytes(text));
+
+        Assert.NotNull(sums);
+        Assert.Equal(2, sums.Count);
+        Assert.Equal(HashA, sums["Edgehop-1.2.0-win-x64.zip"]);
+        Assert.Equal(HashB, sums["Edgehop-Setup-1.2.0.exe"]); // lowercased
+    }
+
+    [Theory]
+    [InlineData($"{HashA}  a.exe\n{HashB}  a.exe\n")]   // a name twice
+    [InlineData($"{HashA} a.exe\n")]                     // one space
+    [InlineData($"{HashA}  \n")]                         // no name
+    [InlineData("abc  a.exe\n")]                         // short hash
+    [InlineData($"{HashA}  ..\\a.exe\n")]                // a path
+    [InlineData($"{HashA}  dir/a.exe\n")]
+    [InlineData($"{HashA}  a.exe\nnot a checksum line\n")]
+    public void ParseChecksums_RejectsMalformedLists(string text)
+    {
+        Assert.Null(UpdateChecker.ParseChecksums(Encoding.UTF8.GetBytes(text)));
+    }
+
+    [Fact]
+    public void ParseChecksums_RejectsInvalidUtf8()
+    {
+        Assert.Null(UpdateChecker.ParseChecksums([.. Encoding.ASCII.GetBytes(HashA + "  a"), 0xFF, 0xFE, (byte)'\n']));
+    }
+
+    [Fact]
+    public void HashMatches_ComparesWithTheListedHash()
+    {
+        var sums = new Dictionary<string, string> { ["a.exe"] = HashA };
+
+        Assert.True(UpdateChecker.HashMatches(sums, "a.exe", Convert.FromHexString(HashA)));
+        Assert.False(UpdateChecker.HashMatches(sums, "a.exe", Convert.FromHexString(HashB)));
+        Assert.False(UpdateChecker.HashMatches(sums, "b.exe", Convert.FromHexString(HashA)));
+    }
+
+    // ---- Signature ----
+
+    private static (string PublicKey, ECDsa Key) NewKey(ECCurve? curve = null)
+    {
+        var key = ECDsa.Create(curve ?? ECCurve.NamedCurves.nistP256);
+        return (Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()), key);
+    }
+
+    [Fact]
+    public void VerifySignature_AcceptsOnlyTheKeysSignatureOfTheseBytes()
+    {
+        var (publicKey, key) = NewKey();
+        using var _ = key;
+        var data = Encoding.UTF8.GetBytes($"{HashB}  Edgehop-Setup-1.2.0.exe\n");
+        var signature = key.SignData(data, HashAlgorithmName.SHA256); // what update-signing.cs writes
+
+        Assert.Equal(UpdateChecker.SignatureBytes, signature.Length);
+        Assert.True(UpdateChecker.VerifySignature(data, signature, publicKey));
+
+        var changedData = (byte[])data.Clone();
+        changedData[0] ^= 1;
+        Assert.False(UpdateChecker.VerifySignature(changedData, signature, publicKey));
+
+        var changedSignature = (byte[])signature.Clone();
+        changedSignature[10] ^= 1;
+        Assert.False(UpdateChecker.VerifySignature(data, changedSignature, publicKey));
+
+        var (otherPublicKey, other) = NewKey();
+        using var __ = other;
+        Assert.False(UpdateChecker.VerifySignature(data, signature, otherPublicKey));
+
+        Assert.False(UpdateChecker.VerifySignature(data, [], publicKey));
+        Assert.False(UpdateChecker.VerifySignature([], signature, publicKey));
+        Assert.False(UpdateChecker.VerifySignature(data, signature, "not base64!"));
+        Assert.False(UpdateChecker.VerifySignature(data, signature, Convert.ToBase64String([1, 2, 3])));
+    }
+
+    [Fact]
+    public void VerifySignature_RejectsKeysOfAnotherSize()
+    {
+        var (publicKey, key) = NewKey(ECCurve.NamedCurves.nistP384);
+        using var _ = key;
+        var data = "x"u8.ToArray();
+
+        Assert.False(UpdateChecker.VerifySignature(data, key.SignData(data, HashAlgorithmName.SHA256)[..64], publicKey));
+    }
+
+    [Fact]
+    public void UpdateKey_IsEitherUnsetOrAValidP256Key()
+    {
+        if (UpdateKey.PublicKey is not { } publicKey)
+            return; // not created yet: one-click install stays off
+
+        using var key = ECDsa.Create();
+        key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKey), out _);
+        Assert.Equal(256, key.KeySize);
+    }
+
+    // ---- Installing ----
+
+    [Theory]
+    [InlineData(@"C:\Users\x\AppData\Local\Programs\Edgehop\Edgehop.exe", @"C:\Users\x\AppData\Local\Programs\Edgehop\", true)]
+    [InlineData(@"C:\Users\x\AppData\Local\Programs\Edgehop\Edgehop.exe", @"c:\users\x\appdata\local\programs\edgehop", true)]
+    [InlineData(@"C:\Users\x\Downloads\Edgehop-1.1.0-win-x64\Edgehop.exe", @"C:\Users\x\AppData\Local\Programs\Edgehop\", false)]
+    [InlineData(@"C:\Users\x\AppData\Local\Programs\Edgehop\sub\Edgehop.exe", @"C:\Users\x\AppData\Local\Programs\Edgehop\", false)]
+    [InlineData(@"C:\Users\x\AppData\Local\Programs\Edgehop\Edgehop.exe", null, false)] // not installed
+    [InlineData(null, @"C:\Users\x\AppData\Local\Programs\Edgehop\", false)]
+    public void IsInstalledCopy_OnlyForTheInstallFolder(string? exe, string? installLocation, bool expected)
+    {
+        Assert.Equal(expected, UpdateChecker.IsInstalledCopy(exe, installLocation));
+    }
+
+    [Fact]
+    public void SetupArguments_SilentWithQuotedLog()
+    {
+        Assert.Equal("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART \"/LOG=C:\\Users\\x y\\logs\\Edgehop-Setup-1.2.0.log\"",
+            UpdateChecker.SetupArguments(@"C:\Users\x y\logs\Edgehop-Setup-1.2.0.log"));
     }
 
     // ---- Size cap ----

@@ -33,6 +33,7 @@ public partial class App : Application
     private MainWindow? _window;
     private Updater? _updater;
     private Version? _announcedUpdate; // the tray balloon appears once per version per session
+    private string? _pendingSetup;     // a verified setup to start as the very last step of OnExit
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -108,6 +109,8 @@ public partial class App : Application
         _capture.ModeChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _capture.PausedChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _updater.OfferChanged += () => Dispatcher.InvokeAsync(OnUpdateOfferChanged);
+        _window.InstallUpdateRequested += InstallUpdate;
+        _connections.VersionMismatch += () => Dispatcher.InvokeAsync(OnVersionMismatchAsync);
         AnnounceUpgrade();
 
         // A second start (double-clicking the exe again) brings this window up.
@@ -158,9 +161,62 @@ public partial class App : Application
             _certificate?.Dispose();
             _singleInstanceMutex.ReleaseMutex();
             _singleInstanceMutex.Dispose();
+
+            // After the mutex is gone: setup checks it on start and, when silent, cancels if Edgehop still runs.
+            if (_pendingSetup is not null)
+                StartSetup(_pendingSetup);
         }
 
         base.OnExit(e);
+    }
+
+    /// <summary>The user confirmed installing a verified setup: exit normally (releasing all input), then start it.</summary>
+    private void InstallUpdate(string setupPath)
+    {
+        Log.Info($"Installing the update {setupPath}; exiting first.");
+        _pendingSetup = setupPath;
+        ExitApplication();
+    }
+
+    /// <summary>Starts the silent setup. It installs over this copy and starts Edgehop again in the tray (installer\Edgehop.iss).</summary>
+    private static void StartSetup(string setupPath)
+    {
+        var log = Path.Combine(AppPaths.LogDirectory, Path.GetFileNameWithoutExtension(setupPath) + ".log");
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(setupPath, UpdateChecker.SetupArguments(log))
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(setupPath)!,
+            })?.Dispose();
+            Log.Info($"Setup started; its log: {log}");
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            Log.Error("Couldn't start the setup. Start Edgehop again and update from the download page.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Client: the server speaks another protocol version. If update checks are on, find out which side
+    /// is older: a newer release means this computer should update (the banner offers it), none means the server should.
+    /// </summary>
+    private async Task OnVersionMismatchAsync()
+    {
+        if (_updater is null || _window is null || _updater.CurrentVersion is null || _configuration?.Config.CheckForUpdates != true)
+            return;
+
+        try
+        {
+            var release = await _updater.CheckNowAsync();
+            _window.ShowNotice(release is not null
+                ? $"The server may run a newer Edgehop. Install {release.DisplayVersion} at the top of this window, then connect again."
+                : "This computer has the latest Edgehop. Update Edgehop on the server, then connect again.");
+        }
+        catch (UpdateCheckException ex)
+        {
+            Log.Info($"Update check after a version mismatch failed: {ex.Message}");
+        }
     }
 
     /// <summary>Another copy is running (maybe only in the tray): ask it to show its window.</summary>
