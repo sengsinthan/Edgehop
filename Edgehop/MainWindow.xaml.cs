@@ -31,7 +31,6 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _clock;
     private bool _initializing;
     private ConnectionStatus _status;
-    private DateTime _noticeUntilUtc;
 
     public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
         DeviceDiscovery discovery, Updater updater, ForegroundWatch watch)
@@ -229,13 +228,9 @@ public partial class MainWindow : Window
         FirewallPanel.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>Shows a short message for 5 seconds. UI thread.</summary>
-    public void ShowNotice(string message)
-    {
-        NoticeText.Text = message;
-        _noticeUntilUtc = DateTime.UtcNow.AddSeconds(5);
-        Render(_status);
-    }
+    /// <summary>Shows a short message in the snackbar for 5 seconds (longer ones queue up). UI thread.</summary>
+    public void ShowNotice(string message) =>
+        NoticeSnackbar.MessageQueue?.Enqueue(message, null, null, null, promote: false, neverConsiderToBeDuplicate: false, TimeSpan.FromSeconds(5));
 
     /// <summary>Brings the window back from the tray (or from behind other windows).</summary>
     public void ShowFromTray()
@@ -270,7 +265,7 @@ public partial class MainWindow : Window
         var now = DateTime.UtcNow;
         var isServer = _configuration.Config.Role == DeviceRole.Server;
 
-        ServerPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
+        ServerPanel.Visibility = AddComputerPanel.Visibility = ShortcutsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
         ClientPanel.Visibility = isServer ? Visibility.Collapsed : Visibility.Visible;
 
         var (text, color) = status.State switch
@@ -307,7 +302,6 @@ public partial class MainWindow : Window
         GuardText.Text = $"Switching at the screen edges is paused: {_watch.Reason}. The hotkeys still work.";
         GuardSettingsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
         PauseButton.Content = _capture.IsPaused ? "Resume switching" : "Pause switching";
-        NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
 
         // Client.
         DisconnectButton.IsEnabled = status.State != ConnectionState.Disconnected;
@@ -632,6 +626,7 @@ public partial class MainWindow : Window
             ? $"You have {_updater.CurrentVersion?.ToString(3)}. Install downloads and checks the update, then Edgehop restarts in the notification area. The download page has what's new."
             : $"You have {_updater.CurrentVersion?.ToString(3)}. {whyNot} The download page has what's new and the setup: close Edgehop from its tray icon before you run it.";
         InstallUpdateButton.Visibility = whyNot is null ? Visibility.Visible : Visibility.Collapsed;
+        OpenUpdatePageButton.Content = whyNot is null ? "What's new" : "Open download page";
         OpenUpdatePageButton.Style = (Style)FindResource(whyNot is null ? "MaterialDesignOutlinedButton" : "MaterialDesignRaisedButton");
         UpdateErrorText.Visibility = Visibility.Collapsed;
     }
@@ -784,6 +779,9 @@ public sealed record DeviceRow(
     public Visibility WakeVisibility => CanWake ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility NumberVisibility => Number.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Without a hotkey number (servers, or a ninth client), a monitor icon takes its place.</summary>
+    public Visibility NoNumberVisibility => Number.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
 
     public string? NumberToolTip => Number.Length > 0 ? $"Ctrl+Alt+Shift+{Number} moves the mouse and keyboard here" : null;
 
