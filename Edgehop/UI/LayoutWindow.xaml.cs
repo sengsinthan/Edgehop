@@ -10,9 +10,10 @@ using Edgehop.Screens;
 namespace Edgehop.UI;
 
 /// <summary>
-/// Drag-and-drop screen arrangement (server only). Each computer is a rectangle scaled to its
-/// screen resolution; a dropped rectangle snaps against the nearest side of another. Rectangles that
-/// touch become layout links (<see cref="ScreenLayout.DeriveLinks"/>), saved on Save. Only this
+/// Drag-and-drop screen arrangement (server only). Each computer is the bounding box of its monitors,
+/// all at one scale, with every monitor drawn in place; a dropped computer snaps against the nearest side
+/// of another. Computers that touch become layout links (<see cref="ScreenLayout.DeriveLinks"/>) with the
+/// position along the side in pixels, so the cursor crosses where the monitors meet, saved on Save. Only this
 /// computer and connected clients are shown; offline clients keep their saved links where their
 /// sides are still free (<see cref="ScreenLayout.KeepHidden"/>).
 /// </summary>
@@ -35,8 +36,10 @@ public partial class LayoutWindow : Window
     private readonly List<LayoutLink> _saved;
     private readonly HashSet<Guid> _shown = [];
     private readonly Dictionary<Guid, string> _names = [];
+    private readonly Dictionary<Guid, ScreenRect[]> _monitors = []; // pixels, each computer's own coordinates
     private readonly Dictionary<Guid, LayoutTile> _tiles = []; // editor coordinates
     private readonly Dictionary<Guid, Border> _elements = [];
+    private readonly double _scale; // editor units per pixel
     private List<LayoutLink> _links = [];
     private Vector _offset; // editor coordinates → canvas
 
@@ -52,12 +55,10 @@ public partial class LayoutWindow : Window
         _selfId = config.DeviceId;
         _saved = [.. config.Layout];
 
-        // Screen sizes in pixels: this computer's and each connected client's as reported.
-        var pixels = new Dictionary<Guid, (double Width, double Height)>();
+        // Monitors in pixels: this computer's and each connected client's as reported.
         var status = new Dictionary<Guid, (string Text, Brush Fill, Brush Border)>();
 
-        var local = ScreenManager.GetBounds([.. ScreenManager.GetMonitors()]);
-        pixels[_selfId] = (local.Width, local.Height);
+        _monitors[_selfId] = [.. ScreenManager.GetMonitors()];
         _names[_selfId] = config.DisplayName;
         status[_selfId] = ("This computer", SelfFill, SelfBorder);
 
@@ -71,12 +72,11 @@ public partial class LayoutWindow : Window
                 continue;
             }
 
-            var bounds = ScreenManager.GetBounds(screens);
-            pixels[device.DeviceId] = (bounds.Width, bounds.Height);
+            _monitors[device.DeviceId] = screens;
             status[device.DeviceId] = ("Connected", Brushes.White, ConnectedBorder);
         }
 
-        _shown.UnionWith(pixels.Keys);
+        _shown.UnionWith(_monitors.Keys);
         if (hidden > 0)
         {
             HiddenText.Text = hidden == 1
@@ -85,26 +85,30 @@ public partial class LayoutWindow : Window
             HiddenText.Visibility = Visibility.Visible;
         }
 
-        var scale = LargestTileWidth / pixels.Values.Max(p => p.Width);
-        var sizes = pixels.ToDictionary(p => p.Key, p => (p.Value.Width * scale, p.Value.Height * scale));
+        // One scale for every computer, so pixels compare 1:1 and offsets can be measured in the editor.
+        _scale = LargestTileWidth / _monitors.Values.Max(m => ScreenManager.GetBounds(m).Width);
+        var shapes = _monitors.ToDictionary(m => m.Key, m =>
+        {
+            var b = ScreenManager.GetBounds(m.Value);
+            return new LayoutTile(m.Key, 0, 0, b.Width * _scale, b.Height * _scale, -b.X * _scale, -b.Y * _scale);
+        });
 
         // Placed computers from the saved layout; the rest in a row underneath, apart from each other.
-        foreach (var (id, tile) in ScreenLayout.Arrange(config.Layout, _selfId, sizes))
+        foreach (var (id, tile) in ScreenLayout.Arrange(config.Layout, _selfId, shapes, _scale))
             _tiles[id] = tile;
 
         var x = _tiles.Values.Min(t => t.X);
         var y = _tiles.Values.Max(t => t.Bottom) + 2 * Gap;
-        foreach (var (id, (w, h)) in sizes.Where(s => !_tiles.ContainsKey(s.Key)).OrderBy(s => _names[s.Key], StringComparer.CurrentCultureIgnoreCase))
+        foreach (var (id, shape) in shapes.Where(s => !_tiles.ContainsKey(s.Key)).OrderBy(s => _names[s.Key], StringComparer.CurrentCultureIgnoreCase))
         {
-            _tiles[id] = new LayoutTile(id, x, y, w, h);
-            x += w + Gap;
+            _tiles[id] = shape with { X = x, Y = y };
+            x += shape.Width + Gap;
         }
 
         foreach (var id in _tiles.Keys)
         {
             var (text, fill, border) = status[id];
-            var (w, h) = pixels[id];
-            AddTile(id, string.Create(CultureInfo.InvariantCulture, $"{w:0} × {h:0}"), text, fill, border);
+            AddTile(id, text, fill, border);
         }
 
         UpdateLinks();
@@ -135,29 +139,61 @@ public partial class LayoutWindow : Window
 
     private string NameForMessages(Guid id) => id == _selfId ? "this computer" : _names.GetValueOrDefault(id, "Unknown");
 
-    private void AddTile(Guid id, string resolution, string state, Brush fill, Brush border)
+    /// <summary>
+    /// A computer: each of its monitors drawn where it really is, the name and state on the primary one.
+    /// The whole bounding box drags as one piece.
+    /// </summary>
+    private void AddTile(Guid id, string state, Brush fill, Brush border)
     {
         var tile = _tiles[id];
+        var monitors = _monitors[id];
+        var bounds = ScreenManager.GetBounds(monitors);
+        var resolutions = string.Join(" + ", monitors.Select(m => string.Create(CultureInfo.InvariantCulture, $"{m.Width} × {m.Height}")));
+
+        var canvas = new Canvas { Width = tile.Width, Height = tile.Height };
+        foreach (var m in monitors)
+        {
+            var primary = m.X == 0 && m.Y == 0;
+            var content = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+            if (primary)
+            {
+                content.Children.Add(new TextBlock { Text = _names[id], FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                content.Children.Add(new TextBlock { Text = state, FontSize = 11, Foreground = MutedText, TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+
+            content.Children.Add(new TextBlock
+            {
+                Text = string.Create(CultureInfo.InvariantCulture, $"{m.Width} × {m.Height}"),
+                FontSize = 10,
+                Foreground = MutedText,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+
+            var screen = new Border
+            {
+                Width = Math.Max(1, m.Width * _scale - 2),
+                Height = Math.Max(1, m.Height * _scale - 2),
+                Background = fill,
+                BorderBrush = border,
+                BorderThickness = new Thickness(primary ? 2 : 1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(5, 3, 5, 3),
+                ClipToBounds = true,
+                Child = content,
+            };
+            Canvas.SetLeft(screen, (m.X - bounds.X) * _scale + 1); // 1 unit apart, so neighbouring monitors read as two
+            Canvas.SetTop(screen, (m.Y - bounds.Y) * _scale + 1);
+            canvas.Children.Add(screen);
+        }
+
         var element = new Border
         {
             Width = tile.Width,
             Height = tile.Height,
-            Background = fill,
-            BorderBrush = border,
-            BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 4, 6, 4),
+            Background = Brushes.Transparent, // the gaps between offset monitors drag too
             Cursor = Cursors.SizeAll,
-            ToolTip = $"{_names[id]} · {resolution} · {state}",
-            Child = new StackPanel
-            {
-                Children =
-                {
-                    new TextBlock { Text = _names[id], FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock { Text = resolution, FontSize = 11, Foreground = MutedText },
-                    new TextBlock { Text = state, FontSize = 11, Foreground = MutedText },
-                },
-            },
+            ToolTip = $"{_names[id]} · {resolutions} · {state}",
+            Child = canvas,
         };
 
         element.MouseLeftButtonDown += (_, e) =>
@@ -208,7 +244,7 @@ public partial class LayoutWindow : Window
 
     private void UpdateLinks()
     {
-        _links = ScreenLayout.KeepHidden(_saved, ScreenLayout.DeriveLinks(_tiles.Values.ToList()), _shown);
+        _links = ScreenLayout.KeepHidden(_saved, ScreenLayout.DeriveLinks(_tiles.Values.ToList(), _scale), _shown);
         var error = ScreenLayout.Validate(_links, NameForMessages);
         MessageText.Text = error ?? Describe(_links, _selfId, NameForMessages);
         MessageText.Foreground = error is null ? MutedText : ErrorText;

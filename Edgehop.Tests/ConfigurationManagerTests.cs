@@ -194,6 +194,34 @@ public sealed class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Layout_OffsetsSaveAndReload_AndOldLinksWithoutOneMeanZero()
+    {
+        var server = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var c = Guid.NewGuid();
+        File.WriteAllText(_dir.File("config.json"), $$"""
+            { "DeviceId": "{{server}}", "DisplayName": "S",
+              "PairedDevices": [ { "DeviceId": "{{b}}", "Name": "B", "CertSha256": "{{new string('A', 64)}}" },
+                                 { "DeviceId": "{{c}}", "Name": "C", "CertSha256": "{{new string('B', 64)}}" } ],
+              "Layout": [ { "From": "{{server}}", "Edge": "Right", "To": "{{b}}" }, { "From": "{{b}}", "Edge": "Left", "To": "{{server}}" } ] }
+            """);
+        var manager = new ConfigurationManager(_dir.Path);
+        manager.Load();
+
+        Assert.Equal([new(server, Screens.ScreenEdge.Right, b), new(b, Screens.ScreenEdge.Left, server)], manager.Config.Layout);
+
+        Assert.Null(manager.SetLayout(
+            [new(server, Screens.ScreenEdge.Right, b, -1080), new(b, Screens.ScreenEdge.Left, server, 1080),
+             new(server, Screens.ScreenEdge.Left, c, 60), new(c, Screens.ScreenEdge.Right, server, -60)],
+            id => id.ToString()));
+
+        var reloaded = new ConfigurationManager(_dir.Path);
+        reloaded.Load();
+        Assert.Contains(new Screens.LayoutLink(server, Screens.ScreenEdge.Right, b, -1080), reloaded.Config.Layout);
+        Assert.Contains(new Screens.LayoutLink(c, Screens.ScreenEdge.Right, server, -60), reloaded.Config.Layout);
+    }
+
+    [Fact]
     public void SetLayout_RejectsAnInvalidLayout_AndKeepsTheOldOne()
     {
         var manager = LoadedWithClients(out var b, out var c);

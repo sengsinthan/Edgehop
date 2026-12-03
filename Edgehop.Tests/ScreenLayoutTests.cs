@@ -37,45 +37,73 @@ public sealed class ScreenLayoutTests
     [Fact]
     public void FindEdge_FromServer_PushingRight_GoesToB()
     {
-        var contact = ScreenLayout.FindEdge(AbC, A, Hd, 1950, 500, 10, _ => true, out var edge, out var neighbor);
+        var contact = ScreenLayout.FindEdge(AbC, A, Hd, 1950, 500, 10, _ => Hd, out var link);
 
         Assert.Equal(EdgeContact.Pushing, contact);
-        Assert.Equal(ScreenEdge.Right, edge);
-        Assert.Equal(B, neighbor);
+        Assert.Equal(ScreenEdge.Right, link.Edge);
+        Assert.Equal(B, link.To);
     }
 
     [Fact]
     public void FindEdge_FromB_RoutesDownToC_AndLeftToTheServer()
     {
-        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, B, Hd, 900, 1100, 10, _ => true, out var edge, out var neighbor));
-        Assert.Equal((ScreenEdge.Bottom, C), (edge, neighbor));
+        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, B, Hd, 900, 1100, 10, _ => Hd, out var link));
+        Assert.Equal((ScreenEdge.Bottom, C), (link.Edge, link.To));
 
-        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, B, Hd, -5, 500, 10, _ => true, out edge, out neighbor));
-        Assert.Equal((ScreenEdge.Left, A), (edge, neighbor));
+        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, B, Hd, -5, 500, 10, _ => Hd, out link));
+        Assert.Equal((ScreenEdge.Left, A), (link.Edge, link.To));
     }
 
     [Fact]
     public void FindEdge_FromC_UpGoesToB_OtherSidesLeadNowhere()
     {
-        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, C, Hd, 900, -3, 10, _ => true, out _, out var neighbor));
-        Assert.Equal(B, neighbor);
+        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(AbC, C, Hd, 900, -3, 10, _ => Hd, out var link));
+        Assert.Equal(B, link.To);
 
-        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, C, Hd, -5, 500, 10, _ => true, out _, out _));
-        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, C, Hd, 1950, 500, 10, _ => true, out _, out _));
+        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, C, Hd, -5, 500, 10, _ => Hd, out _));
+        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, C, Hd, 1950, 500, 10, _ => Hd, out _));
     }
 
     [Fact]
     public void FindEdge_UnreachableNeighbor_IsIgnored()
     {
         // C is offline: B's bottom edge behaves like a plain screen edge.
-        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, B, Hd, 900, 1100, 10, id => id != C, out _, out _));
+        Assert.Equal(EdgeContact.None, ScreenLayout.FindEdge(AbC, B, Hd, 900, 1100, 10, id => id != C ? Hd : null, out _));
     }
 
     [Fact]
     public void FindEdge_OnTheEdgeWithoutPushing_IsOnEdge()
     {
-        Assert.Equal(EdgeContact.OnEdge, ScreenLayout.FindEdge(AbC, A, Hd, 1919, 500, 10, _ => true, out _, out var neighbor));
-        Assert.Equal(B, neighbor);
+        Assert.Equal(EdgeContact.OnEdge, ScreenLayout.FindEdge(AbC, A, Hd, 1919, 500, 10, _ => Hd, out var link));
+        Assert.Equal(B, link.To);
+    }
+
+    /// <summary>The server has its main monitor with a second one above; the client is a single 1080p screen.</summary>
+    private static readonly ScreenRect[] StackedServer = [new(0, 0, 1920, 1200), new(0, -1080, 1920, 1080)];
+
+    [Theory]
+    [InlineData(0, 500, EdgeContact.Pushing)]
+    [InlineData(0, 1150, EdgeContact.None)]      // the main monitor reaches below the client: a wall there
+    [InlineData(0, -500, EdgeContact.None)]      // the monitor above has nothing beside it
+    [InlineData(-1080, -500, EdgeContact.Pushing)] // client beside the upper monitor instead
+    [InlineData(-1080, 500, EdgeContact.None)]
+    public void FindEdge_SwitchesOnlyWhereTheNeighboursMonitorFacesTheEdge(int offset, int y, EdgeContact expected)
+    {
+        LayoutLink[] links = [new(A, ScreenEdge.Right, B, offset), new(B, ScreenEdge.Left, A, -offset)];
+
+        Assert.Equal(expected, ScreenLayout.FindEdge(links, A, StackedServer, 1950, y, 10, id => id == A ? StackedServer : Hd, out var link));
+        if (expected != EdgeContact.None)
+            Assert.Equal(offset, link.Offset);
+    }
+
+    [Fact]
+    public void FindEdge_Return_UsesTheReverseOffset()
+    {
+        LayoutLink[] links = [new(A, ScreenEdge.Right, B, -1080), new(B, ScreenEdge.Left, A, 1080)];
+
+        // From anywhere on the client's left edge: it faces the server's upper monitor.
+        Assert.Equal(EdgeContact.Pushing, ScreenLayout.FindEdge(links, B, Hd, -5, 500, 10, id => id == A ? StackedServer : Hd, out var link));
+        Assert.Equal((A, 1080), (link.To, link.Offset));
     }
 
     // ---- Validation ----
@@ -107,6 +135,14 @@ public sealed class ScreenLayoutTests
         Assert.NotNull(ScreenLayout.Validate([new(A, ScreenEdge.Right, A), new(A, ScreenEdge.Left, A)], Name));
     }
 
+    [Fact]
+    public void Validate_OffsetsMustBeNegatedInReverse()
+    {
+        Assert.Null(ScreenLayout.Validate([new(A, ScreenEdge.Right, B, 120), new(B, ScreenEdge.Left, A, -120)], Name));
+        Assert.Equal("The layout is inconsistent around A.",
+            ScreenLayout.Validate([new(A, ScreenEdge.Right, B, 120), new(B, ScreenEdge.Left, A, 120)], Name));
+    }
+
     // ---- Layout → links ----
 
     [Fact]
@@ -121,7 +157,30 @@ public sealed class ScreenLayoutTests
 
         var links = ScreenLayout.DeriveLinks(tiles);
 
-        Assert.Equal(AbC.OrderBy(l => l.ToString()), links.OrderBy(l => l.ToString()));
+        // B's top is 20 below A's, C's left 28 right of B's (scale 1: editor units are pixels).
+        LayoutLink[] expected =
+        [
+            new(A, ScreenEdge.Right, B, 20), new(B, ScreenEdge.Left, A, -20),
+            new(B, ScreenEdge.Bottom, C, 28), new(C, ScreenEdge.Top, B, -28),
+        ];
+        Assert.Equal(expected.OrderBy(l => l.ToString()), links.OrderBy(l => l.ToString()));
+    }
+
+    [Theory]
+    [InlineData(108, 0)]       // beside the main monitor, tops lined up
+    [InlineData(0, -1080)]     // beside the upper monitor
+    [InlineData(120, 120)]     // bottoms of client and main monitor lined up (1200 − 1080)
+    [InlineData(112.04, 40)]   // rounds to whole pixels (40.4)
+    public void DeriveLinks_OffsetIsInPixels_BetweenPrimaryMonitors(double clientY, int expectedOffset)
+    {
+        // Scale 0.1: the stacked server is 192 × 228 with its origin (main monitor) 108 down; the client 192 × 108.
+        var server = new LayoutTile(A, 0, 0, 192, 228, 0, 108);
+        var client = new LayoutTile(B, 192, clientY, 192, 108);
+
+        var links = ScreenLayout.DeriveLinks([server, client], scale: 0.1);
+
+        Assert.Contains(new LayoutLink(A, ScreenEdge.Right, B, expectedOffset), links);
+        Assert.Contains(new LayoutLink(B, ScreenEdge.Left, A, -expectedOffset), links);
     }
 
     [Fact]
@@ -247,26 +306,47 @@ public sealed class ScreenLayoutTests
     [Fact]
     public void Arrange_ThenDerive_GivesTheSameLinks()
     {
-        var sizes = new Dictionary<Guid, (double, double)> { [A] = (192, 108), [B] = (256, 144), [C] = (192, 108) };
+        var shapes = Shapes((A, 192, 108), (B, 256, 144), (C, 192, 108));
 
-        var tiles = ScreenLayout.Arrange(AbC, A, sizes);
+        var tiles = ScreenLayout.Arrange(AbC, A, shapes);
 
         Assert.Equal(3, tiles.Count);
         Assert.Equal(new LayoutTile(A, 0, 0, 192, 108), tiles[A]);
-        Assert.Equal(192, tiles[B].X);
-        Assert.Equal(tiles[B].Bottom, tiles[C].Y);
+        Assert.Equal((192, 0), (tiles[B].X, tiles[B].Y)); // offset 0: tops lined up
+        Assert.Equal((192, tiles[B].Bottom), (tiles[C].X, tiles[C].Y));
         Assert.Equal(AbC.OrderBy(l => l.ToString()), ScreenLayout.DeriveLinks(tiles.Values.ToList()).OrderBy(l => l.ToString()));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1080)]
+    [InlineData(120)]
+    [InlineData(-37)]
+    public void Arrange_PlacesAtTheOffset_AndDeriveGivesItBack(int offset)
+    {
+        // Scale 0.1, the stacked server with its origin 108 down.
+        var shapes = new Dictionary<Guid, LayoutTile> { [A] = new(A, 0, 0, 192, 228, 0, 108), [B] = new(B, 0, 0, 192, 108) };
+        LayoutLink[] links = [new(A, ScreenEdge.Right, B, offset), new(B, ScreenEdge.Left, A, -offset)];
+
+        var tiles = ScreenLayout.Arrange(links, A, shapes, scale: 0.1);
+
+        Assert.Equal(192, tiles[B].X);
+        Assert.Equal(108 + offset * 0.1, tiles[B].Y, 6);
+        Assert.Equal(links.OrderBy(l => l.ToString()), ScreenLayout.DeriveLinks(tiles.Values.ToList(), scale: 0.1).OrderBy(l => l.ToString()));
     }
 
     [Fact]
     public void Arrange_LeavesOutUnreachableComputers()
     {
-        var sizes = new Dictionary<Guid, (double, double)> { [A] = (100, 50), [B] = (100, 50), [D] = (100, 50) };
+        var shapes = Shapes((A, 100, 50), (B, 100, 50), (D, 100, 50));
 
-        var tiles = ScreenLayout.Arrange([new(A, ScreenEdge.Right, B), new(B, ScreenEdge.Left, A)], A, sizes);
+        var tiles = ScreenLayout.Arrange([new(A, ScreenEdge.Right, B), new(B, ScreenEdge.Left, A)], A, shapes);
 
         Assert.False(tiles.ContainsKey(D));
     }
+
+    private static Dictionary<Guid, LayoutTile> Shapes(params (Guid Id, double Width, double Height)[] sizes) =>
+        sizes.ToDictionary(s => s.Id, s => new LayoutTile(s.Id, 0, 0, s.Width, s.Height));
 
     // ---- Snapping ----
 
@@ -290,6 +370,17 @@ public sealed class ScreenLayoutTests
 
         Assert.Equal(0, ScreenLayout.Snap(new LayoutTile(B, 105, 6, 100, 50), [a], 30, 10).Y);  // tops align
         Assert.Equal(0, ScreenLayout.Snap(new LayoutTile(B, 4, 58, 100, 50), [a], 30, 10).X);   // lefts align
+    }
+
+    [Fact]
+    public void Snap_LinesUpPrimaryMonitors()
+    {
+        // The stacked server's main monitor starts 108 down; the client's top lands 4 below it.
+        var server = new LayoutTile(A, 0, 0, 192, 228, 0, 108);
+
+        var snapped = ScreenLayout.Snap(new LayoutTile(B, 196, 112, 192, 108), [server], 30, 10);
+
+        Assert.Equal((192, 108), (snapped.X, snapped.Y));
     }
 
     [Fact]

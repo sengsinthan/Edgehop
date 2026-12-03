@@ -6,12 +6,26 @@ namespace Edgehop.Screens;
 /// <summary>
 /// <see cref="To"/> lies beyond <see cref="From"/>'s <see cref="Edge"/>: moving the cursor across
 /// that edge of <see cref="From"/>'s screens moves control to <see cref="To"/>. A layout stores every
-/// link in both directions (B right of A ⇔ A left of B).
+/// link in both directions (B right of A ⇔ A left of B, with the offset negated).
 /// </summary>
-public readonly record struct LayoutLink(Guid From, ScreenEdge Edge, Guid To);
+/// <param name="Offset">
+/// Where <see cref="To"/>'s origin (the top-left of its primary monitor) lies along the shared side, in
+/// <see cref="From"/>'s pixels: y for Left/Right, x for Top/Bottom. A point at y on <see cref="From"/>'s right
+/// edge enters <see cref="To"/> at y − Offset. 0 (also for layouts saved before offsets existed) lines up
+/// the two primary monitors' top (or left) sides.
+/// </param>
+public readonly record struct LayoutLink(Guid From, ScreenEdge Edge, Guid To, int Offset = 0)
+{
+    /// <summary>The same link seen from <see cref="To"/>: opposite side, negated offset.</summary>
+    public LayoutLink Reversed() => new(To, ScreenManager.Opposite(Edge), From, -Offset);
+}
 
-/// <summary>A computer's rectangle in the layout editor (editor units, not pixels).</summary>
-public readonly record struct LayoutTile(Guid Id, double X, double Y, double Width, double Height)
+/// <summary>
+/// A computer's rectangle in the layout editor (editor units, not pixels): the bounding box of its monitors.
+/// <see cref="OriginX"/>/<see cref="OriginY"/> is where its own (0,0), the primary monitor's top-left, lies
+/// inside the rectangle, so links can carry real pixel offsets.
+/// </summary>
+public readonly record struct LayoutTile(Guid Id, double X, double Y, double Width, double Height, double OriginX = 0, double OriginY = 0)
 {
     public double Right => X + Width;
 
@@ -43,29 +57,34 @@ public static class ScreenLayout
     /// <summary>
     /// Multi-computer edge routing: classifies a requested cursor position on <paramref name="device"/>
     /// (with <paramref name="monitors"/>) against every edge of it that leads to a reachable neighbour,
-    /// and reports the strongest contact (a push wins over merely touching an edge).
-    /// Allocation-free when <paramref name="isReachable"/> is a cached delegate.
+    /// and reports the strongest contact (a push wins over merely touching an edge). An edge leads on only
+    /// where a monitor of the neighbour faces it (<see cref="LayoutLink.Offset"/>); elsewhere it's a wall.
+    /// <paramref name="screensOf"/> gives a computer's monitors, or null if it can't be reached.
+    /// Allocation-free when <paramref name="screensOf"/> is a cached delegate.
     /// </summary>
     public static EdgeContact FindEdge(
         ReadOnlySpan<LayoutLink> links, Guid device, ReadOnlySpan<ScreenRect> monitors, int x, int y, int cornerSize,
-        Func<Guid, bool> isReachable, out ScreenEdge edge, out Guid neighbor)
+        Func<Guid, ScreenRect[]?> screensOf, out LayoutLink found)
     {
-        edge = default;
-        neighbor = default;
+        found = default;
         var best = EdgeContact.None;
 
         foreach (var link in links)
         {
-            if (link.From != device || !isReachable(link.To))
+            if (link.From != device)
                 continue;
 
             var contact = ScreenManager.GetEdgeContact(monitors, link.Edge, x, y, cornerSize);
-            if (contact <= best)
+            if (contact <= best || screensOf(link.To) is not { } neighbor)
+                continue;
+
+            var (cx, cy) = ScreenManager.Clamp(monitors, x, y);
+            var along = (link.Edge is ScreenEdge.Left or ScreenEdge.Right ? cy : cx) - link.Offset;
+            if (!ScreenManager.TryEnter(neighbor, link.Edge, along, 0, out _, out _))
                 continue;
 
             best = contact;
-            edge = link.Edge;
-            neighbor = link.To;
+            found = link;
             if (contact == EdgeContact.Pushing)
                 break;
         }
@@ -75,7 +94,8 @@ public static class ScreenLayout
 
     /// <summary>
     /// Returns null if the links form a valid layout, otherwise a message for the user: no
-    /// computer next to itself, at most one neighbour per side, and every link has its reverse.
+    /// computer next to itself, at most one neighbour per side, and every link has its reverse
+    /// (same two computers, opposite side, negated offset).
     /// </summary>
     public static string? Validate(IReadOnlyList<LayoutLink> links, Func<Guid, string> name)
     {
@@ -88,7 +108,7 @@ public static class ScreenLayout
             if (!sides.Add((link.From, link.Edge)))
                 return $"{name(link.From)} has more than one computer on its {Describe(link.Edge)} side. Keep one per side.";
 
-            if (!links.Contains(new LayoutLink(link.To, ScreenManager.Opposite(link.Edge), link.From)))
+            if (!links.Contains(link.Reversed()))
                 return $"The layout is inconsistent around {name(link.From)}.";
         }
 
@@ -97,9 +117,11 @@ public static class ScreenLayout
 
     /// <summary>
     /// Links between rectangles that touch along a side (within <paramref name="tolerance"/>, with
-    /// a real overlap along it: touching only at a corner doesn't count). Both directions.
+    /// a real overlap along it: touching only at a corner doesn't count). Both directions. The offset
+    /// is the distance between the two origins along the side, converted to pixels with
+    /// <paramref name="scale"/> (editor units per pixel); rounding is symmetric, so the two directions stay negated.
     /// </summary>
-    public static List<LayoutLink> DeriveLinks(IReadOnlyList<LayoutTile> tiles, double tolerance = 0.5)
+    public static List<LayoutLink> DeriveLinks(IReadOnlyList<LayoutTile> tiles, double scale = 1, double tolerance = 0.5)
     {
         var links = new List<LayoutLink>();
         foreach (var a in tiles)
@@ -111,20 +133,24 @@ public static class ScreenLayout
 
                 var verticalOverlap = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Y, b.Y);
                 var horizontalOverlap = Math.Min(a.Right, b.Right) - Math.Max(a.X, b.X);
+                var offsetY = Pixels(b.Y + b.OriginY - (a.Y + a.OriginY), scale);
+                var offsetX = Pixels(b.X + b.OriginX - (a.X + a.OriginX), scale);
 
                 if (verticalOverlap > tolerance && Math.Abs(b.X - a.Right) <= tolerance)
-                    links.Add(new LayoutLink(a.Id, ScreenEdge.Right, b.Id));
+                    links.Add(new LayoutLink(a.Id, ScreenEdge.Right, b.Id, offsetY));
                 else if (verticalOverlap > tolerance && Math.Abs(a.X - b.Right) <= tolerance)
-                    links.Add(new LayoutLink(a.Id, ScreenEdge.Left, b.Id));
+                    links.Add(new LayoutLink(a.Id, ScreenEdge.Left, b.Id, offsetY));
                 else if (horizontalOverlap > tolerance && Math.Abs(b.Y - a.Bottom) <= tolerance)
-                    links.Add(new LayoutLink(a.Id, ScreenEdge.Bottom, b.Id));
+                    links.Add(new LayoutLink(a.Id, ScreenEdge.Bottom, b.Id, offsetX));
                 else if (horizontalOverlap > tolerance && Math.Abs(a.Y - b.Bottom) <= tolerance)
-                    links.Add(new LayoutLink(a.Id, ScreenEdge.Top, b.Id));
+                    links.Add(new LayoutLink(a.Id, ScreenEdge.Top, b.Id, offsetX));
             }
         }
 
         return links;
     }
+
+    private static int Pixels(double units, double scale) => (int)Math.Round(units / scale, MidpointRounding.AwayFromZero);
 
     /// <summary>
     /// Adds <paramref name="device"/> on the first free side, trying the server first (right,
@@ -146,8 +172,9 @@ public static class ScreenLayout
                 if (Neighbor(CollectionsMarshal.AsSpan(result), host, edge) is not null)
                     continue;
 
-                result.Add(new LayoutLink(host, edge, device));
-                result.Add(new LayoutLink(device, ScreenManager.Opposite(edge), host));
+                var link = new LayoutLink(host, edge, device); // offset 0: primary monitors lined up
+                result.Add(link);
+                result.Add(link.Reversed());
                 return result;
             }
 
@@ -182,34 +209,38 @@ public static class ScreenLayout
 
     /// <summary>
     /// Rectangles for the editor: <paramref name="root"/> at (0,0), each linked computer placed
-    /// against the side it's linked on, centred along it. Computers that can't be reached (or would
-    /// overlap one already placed) are left out.
+    /// against the side it's linked on, at its offset (pixels × <paramref name="scale"/>). <paramref name="shapes"/>
+    /// gives each computer's size and origin (their X and Y are ignored). Computers that can't be reached
+    /// (or would overlap one already placed) are left out.
     /// </summary>
     public static Dictionary<Guid, LayoutTile> Arrange(
-        IReadOnlyList<LayoutLink> links, Guid root, IReadOnlyDictionary<Guid, (double Width, double Height)> sizes)
+        IReadOnlyList<LayoutLink> links, Guid root, IReadOnlyDictionary<Guid, LayoutTile> shapes, double scale = 1)
     {
         var placed = new Dictionary<Guid, LayoutTile>();
-        if (!sizes.TryGetValue(root, out var rootSize))
+        if (!shapes.TryGetValue(root, out var rootShape))
             return placed;
 
-        placed[root] = new LayoutTile(root, 0, 0, rootSize.Width, rootSize.Height);
+        placed[root] = rootShape with { Id = root, X = 0, Y = 0 };
         var queue = new Queue<Guid>([root]);
         while (queue.TryDequeue(out var id))
         {
             var p = placed[id];
             foreach (var link in links.Where(l => l.From == id))
             {
-                if (placed.ContainsKey(link.To) || !sizes.TryGetValue(link.To, out var size))
+                if (placed.ContainsKey(link.To) || !shapes.TryGetValue(link.To, out var shape))
                     continue;
 
-                var (w, h) = size;
-                var tile = link.Edge switch
+                // Along the side, the neighbour's origin lies Offset pixels from this computer's origin.
+                var y = p.Y + p.OriginY + link.Offset * scale - shape.OriginY;
+                var x = p.X + p.OriginX + link.Offset * scale - shape.OriginX;
+                var (tx, ty) = link.Edge switch
                 {
-                    ScreenEdge.Right => new LayoutTile(link.To, p.Right, p.Y + (p.Height - h) / 2, w, h),
-                    ScreenEdge.Left => new LayoutTile(link.To, p.X - w, p.Y + (p.Height - h) / 2, w, h),
-                    ScreenEdge.Top => new LayoutTile(link.To, p.X + (p.Width - w) / 2, p.Y - h, w, h),
-                    _ => new LayoutTile(link.To, p.X + (p.Width - w) / 2, p.Bottom, w, h),
+                    ScreenEdge.Right => (p.Right, y),
+                    ScreenEdge.Left => (p.X - shape.Width, y),
+                    ScreenEdge.Top => (x, p.Y - shape.Height),
+                    _ => (x, p.Bottom),
                 };
+                var tile = shape with { Id = link.To, X = tx, Y = ty };
 
                 if (Overlaps(tile, placed.Values))
                     continue;
@@ -238,8 +269,8 @@ public static class ScreenLayout
             if (o.Id == moving.Id)
                 continue;
 
-            var y = AlignAlong(moving.Y, moving.Height, o.Y, o.Height, minOverlap, align);
-            var x = AlignAlong(moving.X, moving.Width, o.X, o.Width, minOverlap, align);
+            var y = AlignAlong(moving.Y, moving.Height, moving.OriginY, o.Y, o.Height, o.OriginY, minOverlap, align);
+            var x = AlignAlong(moving.X, moving.Width, moving.OriginX, o.X, o.Width, o.OriginX, minOverlap, align);
 
             foreach (var (cx, cy) in (ReadOnlySpan<(double, double)>)
                      [(o.Right, y), (o.X - moving.Width, y), (x, o.Bottom), (x, o.Y - moving.Height)])
@@ -264,17 +295,26 @@ public static class ScreenLayout
 
     public static string Describe(ScreenEdge edge) => edge.ToString().ToLower(CultureInfo.InvariantCulture);
 
-    /// <summary>Position along a side: keeps some overlap with the other rectangle and snaps ends that are close.</summary>
-    private static double AlignAlong(double position, double length, double otherStart, double otherLength, double minOverlap, double align)
+    /// <summary>
+    /// Position along a side: keeps some overlap with the other rectangle and snaps to the closest of
+    /// starts, ends or origins (primary monitors) lined up, if one is close.
+    /// </summary>
+    private static double AlignAlong(
+        double position, double length, double origin, double otherStart, double otherLength, double otherOrigin, double minOverlap, double align)
     {
         var low = otherStart - length + Math.Min(minOverlap, Math.Min(length, otherLength));
         var high = otherStart + otherLength - Math.Min(minOverlap, Math.Min(length, otherLength));
         var p = Math.Max(low, Math.Min(high, position));
 
-        if (Math.Abs(p - otherStart) <= align)
-            return otherStart; // align starts
-        if (Math.Abs(p + length - (otherStart + otherLength)) <= align)
-            return otherStart + otherLength - length; // align ends
-        return p;
+        var best = p;
+        var bestDistance = double.PositiveInfinity;
+        foreach (var candidate in (ReadOnlySpan<double>)[otherStart, otherStart + otherLength - length, otherStart + otherOrigin - origin])
+        {
+            var distance = Math.Abs(p - candidate);
+            if (distance <= align && distance < bestDistance) // on a tie the earlier one wins: starts, then ends
+                (best, bestDistance) = (candidate, distance);
+        }
+
+        return best;
     }
 }

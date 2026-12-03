@@ -242,7 +242,7 @@ installer/
 ```
 
 **Data locations**
-- Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size, update check on/off, skipped update version, last run version).
+- Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to, offset}`, switch delay and corner size, update check on/off, skipped update version, last run version).
 - Certificate: `%AppData%\Edgehop\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
 - Logs: `%LocalAppData%\Edgehop\logs\yyyyMMdd.log`, 7 days kept.
 - Updates: the downloaded setup in `%LocalAppData%\Edgehop\updates\`, emptied before each download and at start; the silent setup's log (`Edgehop-Setup-<version>.log`) in the logs folder.
@@ -384,7 +384,7 @@ Tasks:
 - [x] Layout model: with one client, a single `ClientEdge` setting (Left / Right / Top / Bottom of the server) in `config.json`. MVP UI: "The other computer is to the right / to the left / above / below". The link list arrives with multiple clients in Phase 5.
 - [x] `ScreenManager.GetEdgeContact`: a monitor side is a switch edge only where no other monitor of the same computer lies beyond it (handles side-by-side, stacked and offset layouts).
 - [x] `EdgeDwell`: push for `SwitchDelayMs` (default 150) with no gap over 100 ms; `CornerSize` (default 10 px) dead zones at each end of a monitor side; no switching with a button held (local buttons tracked by the hook, remote ones as before). Both settings live in `config.json` (no UI yet).
-- [x] `ScreenManager.MapAcrossEdge`: proportional mapping between the two computers' bounding boxes, both directions, clamped onto a monitor. The return lands one pixel inside the server's edge.
+- [x] `ScreenManager.MapAcrossEdge`: proportional mapping between the two computers' bounding boxes, both directions, clamped onto a monitor. The return lands one pixel inside the server's edge. *Replaced in Phase 12 by a one-to-one mapping at the position set in the editor.*
 - [x] Return detection on the virtual cursor at the client's opposite edge (same dwell and corner rules).
 - [x] Hotkeys kept as a normal feature (they're handy and cost nothing): Ctrl+Alt+Shift+→ / ← still switch, entering at the centre of the client's primary monitor.
 - [x] Stale-move guard after each switch (see §2.4).
@@ -519,6 +519,22 @@ Tasks:
 - [ ] Unit tests: `SessionLock` encoding and state validation, chunk framing, reassembly (in order, gap, oversize, interleaved transfer IDs, text and PNG), the writer's interleaving (input never waits more than one chunk), the image echo filter, PNG round trip; loopback: an 8 MB image with mouse moves queued behind it, and a v3 peer is rejected with `Version`.
 
 Checklist: lock the server with Win+L → a client with `LockWithServer` on locks, one with it off doesn't; copy a screenshot on the server and paste it into Paint on the client, and the other way; while an 8 MB image transfers over Wi-Fi the mouse doesn't stall; an image over 8 MB isn't sent and the user is told once; a version 3 PC sees "Update this computer to connect".
+
+### Phase 12: Screen positions
+
+Status: done (2026-12-03), no wire change (the layout lives on the server only), so it can ship before Phase 11.
+
+Why: a link only said which side a computer was on, and `MapAcrossEdge` stretched the neighbour proportionally over the whole side of the bounding box. With two monitors stacked on the server (1920×1200 with 1920×1080 above) and a 1080p client on the right, the client was spread over 2280 px: the top of the main monitor entered the client halfway down, and the client's upper half returned to the upper monitor. The editor drew each computer as one block, so the second monitor didn't show, and a dragged position along the side was thrown away (only the side was saved, and the block was centred again on the next open).
+
+Tasks:
+- [x] `LayoutLink(From, Edge, To, Offset)`: where `To`'s origin (its primary monitor's top-left, which Windows always puts at (0,0)) lies along the shared side, in `From`'s pixels (y for Left/Right, x for Top/Bottom). The reverse link carries `-Offset`, and `Validate` requires it. Using the primary's corner rather than the bounding box keeps the position when a secondary monitor is unplugged. A missing offset (configs from 1.4.0 and older, or a newly placed client) is 0: the primary monitors' top or left sides line up, like Windows' default arrangement.
+- [x] One-to-one mapping, like Windows between its own monitors: crossing at y enters at `y − Offset`, on the outermost monitor on the entry side that spans that position (`ScreenManager.TryEnter`). `FindEdge` takes a screens lookup instead of a reachable flag (null = unreachable) and returns the whole link; an edge switches only where a monitor of the neighbour faces it, so the rest of the side is a wall. The hook thread stores the link's offset with the switch target, and both crossing directions and returns use it. Allocation-free: `ConnectionManager.GetClientScreens` is the same lock-free snapshot scan `IsClientReachable` was.
+- [x] Editor: one scale for every computer; each tile is the bounding box of the computer's monitors with every monitor drawn in place (name and state on the primary, resolution on each). `LayoutTile` carries the origin inside the tile; `DeriveLinks` turns the distance between two origins into a pixel offset (rounded symmetrically, so both directions stay negated), and `Arrange` places neighbours at their offset. `Snap` also lines up the primary monitors, besides starts and ends.
+- [x] Unit tests: mapping both ways with and without an offset, the stacked-server case, entering an offset multi-monitor client, nothing facing (wall and fallback), routing only where the neighbour faces the edge, the reverse offset on return, validation of negated offsets, derive and arrange round trips with origins and scale, snapping primaries together, old configs without an offset, offsets saved and reloaded.
+
+Accepted: offsets are in pixels, so on two computers with different scaling the boxes are placed by pixel count, as Windows does between its own monitors. Crossing where no monitor faces the edge doesn't switch, even if the bounding boxes overlap there. A layout saved by an older version opens with the primary monitors lined up rather than centred; a computer that would now overlap another is put in the row underneath to be placed again.
+
+Checklist (server with two monitors stacked, client 1080p on the right): Arrange screens shows both server monitors inside the server's box; drag the client next to the main monitor, tops lined up, and Save; push right from the main monitor at its top → enter the client at its top, at the same height; push right from the upper monitor or from the part of the main monitor below the client → no switch; push left from anywhere on the client → back on the main monitor at the same height; reopen Arrange screens → the client is where it was left; drag it next to the upper monitor instead → crossing follows; unplug the upper monitor → the client is still beside the main monitor; a client on the left, top or bottom works the same way.
 
 ---
 

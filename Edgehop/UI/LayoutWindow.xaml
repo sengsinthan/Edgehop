@@ -7,7 +7,8 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <DockPanel Margin="20">
         <TextBlock DockPanel.Dock="Top" Style="{StaticResource Muted}" Margin="0,0,0,12"
-                   Text="Drag the screens so they touch where you move the mouse from one computer to the next. A screen that touches nothing can only be reached with Ctrl+Alt+Shift+→. One computer per side." />
+                   TextWrapping="Wrap"
+                   Text="Drag the computers so their monitors stand as they do on your desk. The mouse crosses only where monitors touch, at the same height (or position). A computer that touches nothing can only be reached with Ctrl+Alt+Shift+→. One computer per side." />
         <TextBlock DockPanel.Dock="Top" x:Name="HiddenText" Style="{StaticResource Muted}" Margin="0,-4,0,12"
                    TextWrapping="Wrap" Visibility="Collapsed" />
 
