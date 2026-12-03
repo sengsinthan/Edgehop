@@ -109,6 +109,7 @@ public partial class App : Application
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
+        UI.AppTheme.Start(); // light or dark as Windows says, before the first window
         _window = new MainWindow(configuration, _certificate, _connections, _capture, _discovery, _updater, _watch);
         MainWindow = _window;
         _clipboard.Notice += _window.ShowNotice;
@@ -170,6 +171,7 @@ public partial class App : Application
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            UI.AppTheme.Stop();
             NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
             NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
             _showWindowWait?.Unregister(null);
