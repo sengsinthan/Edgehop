@@ -195,6 +195,7 @@ Edgehop.slnx
 Edgehop/                             WPF app, net11.0-windows
   App.xaml(.cs)                      startup, single-instance, global exception log
   MainWindow.xaml(.cs)               one scrolling page: banners, status, screens, computers, add a computer, shortcuts, then the Settings section; snackbar for notices
+  UI/AppTheme.cs                     light or dark as Windows' app mode says, and again when it changes: MaterialDesign base theme, primary and warning colours, dark title bars
   app.manifest                       PerMonitorV2, asInvoker
   Assets/
     Edgehop.ico                      app icon (exe, windows, shortcuts, setup): the tray picture in primary blue

@@ -8,6 +8,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <!-- Material Design 2 (MaterialDesignInXamlToolkit). Colours are Material UI's default palette;
                      the status colours in code (MainWindow, LayoutWindow, TrayIcon) use the same palette. -->
+                <!-- Light here; UI/AppTheme switches to dark at start and later whenever Windows does. -->
                 <materialDesign:CustomColorTheme BaseTheme="Light" PrimaryColor="#1976D2" SecondaryColor="#9C27B0" />
                 <ResourceDictionary Source="pack://application:,,,/MaterialDesignThemes.Wpf;component/Themes/MaterialDesign2.Defaults.xaml" />
             </ResourceDictionary.MergedDictionaries>
@@ -66,17 +67,17 @@
                                                 <ControlTemplate TargetType="Thumb">
                                                     <Grid Background="Transparent">
                                                         <Border x:Name="Bar" Width="6" CornerRadius="3" Margin="0,2,3,2" HorizontalAlignment="Right"
-                                                                Background="#66000000" />
+                                                                Background="{DynamicResource MaterialDesign.Brush.Foreground}" Opacity="0.4" />
                                                     </Grid>
                                                     <ControlTemplate.Triggers>
                                                         <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
                                                             <Setter TargetName="Bar" Property="Width" Value="10" />
                                                             <Setter TargetName="Bar" Property="CornerRadius" Value="5" />
                                                             <Setter TargetName="Bar" Property="Margin" Value="0,2,2,2" />
-                                                            <Setter TargetName="Bar" Property="Background" Value="#80000000" />
+                                                            <Setter TargetName="Bar" Property="Opacity" Value="0.55" />
                                                         </DataTrigger>
                                                         <Trigger Property="IsDragging" Value="True">
-                                                            <Setter TargetName="Bar" Property="Background" Value="#99000000" />
+                                                            <Setter TargetName="Bar" Property="Opacity" Value="0.7" />
                                                         </Trigger>
                                                     </ControlTemplate.Triggers>
                                                 </ControlTemplate>

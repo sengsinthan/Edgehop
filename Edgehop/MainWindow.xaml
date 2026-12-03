@@ -79,7 +79,6 @@
             <Setter Property="Foreground" Value="{DynamicResource MaterialDesign.Brush.ForegroundLight}" />
             <Setter Property="Margin" Value="4,12,0,10" />
         </Style>
-        <SolidColorBrush x:Key="WarningText" Color="#E65100" />
     </Window.Resources>
 
     <Grid Background="{DynamicResource MaterialDesign.Brush.Background}">
@@ -98,7 +97,7 @@
                                 <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="1" Height="6" Margin="0,0,0,6" />
                                 <TextBlock x:Name="UpdateProgressText" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <TextBlock x:Name="UpdateErrorText" Style="{StaticResource Muted}" Foreground="{StaticResource WarningText}"
+                            <TextBlock x:Name="UpdateErrorText" Style="{StaticResource Muted}" Foreground="{DynamicResource Edgehop.Brush.Warning}"
                                        Margin="0,0,0,10" Visibility="Collapsed" />
                             <WrapPanel>
                                 <Button x:Name="InstallUpdateButton" Content="Install update" Click="InstallUpdate_Click" Margin="0,0,8,0" />
@@ -112,9 +111,9 @@
                     </DockPanel>
                 </materialDesign:Card>
 
-                <materialDesign:Card x:Name="FirewallPanel" Style="{StaticResource Banner}" BorderBrush="{StaticResource WarningText}">
+                <materialDesign:Card x:Name="FirewallPanel" Style="{StaticResource Banner}" BorderBrush="{DynamicResource Edgehop.Brush.Warning}">
                     <DockPanel>
-                        <materialDesign:PackIcon Kind="ShieldAlertOutline" Style="{StaticResource HeadingIcon}" Foreground="{StaticResource WarningText}"
+                        <materialDesign:PackIcon Kind="ShieldAlertOutline" Style="{StaticResource HeadingIcon}" Foreground="{DynamicResource Edgehop.Brush.Warning}"
                                                  VerticalAlignment="Top" Margin="0,2,14,0" />
                         <StackPanel>
                             <TextBlock x:Name="FirewallTitle" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" TextWrapping="Wrap" />
@@ -167,15 +166,15 @@
                                        Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Visibility="Collapsed" />
                         </DockPanel>
                         <DockPanel Margin="0,12,0,0" Visibility="{Binding Visibility, ElementName=PausedText}">
-                            <materialDesign:PackIcon Kind="PauseCircleOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{StaticResource WarningText}" />
+                            <materialDesign:PackIcon Kind="PauseCircleOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{DynamicResource Edgehop.Brush.Warning}" />
                             <TextBlock x:Name="PausedText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap"
-                                       Foreground="{StaticResource WarningText}" Visibility="Collapsed"
+                                       Foreground="{DynamicResource Edgehop.Brush.Warning}" Visibility="Collapsed"
                                        Text="Switching is paused: the mouse and keyboard stay on this computer." />
                         </DockPanel>
                         <DockPanel Margin="0,12,0,0" Visibility="{Binding Visibility, ElementName=GuardText}">
-                            <materialDesign:PackIcon Kind="GamepadVariantOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{StaticResource WarningText}" />
+                            <materialDesign:PackIcon Kind="GamepadVariantOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{DynamicResource Edgehop.Brush.Warning}" />
                             <TextBlock x:Name="GuardText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap"
-                                       Foreground="{StaticResource WarningText}" Visibility="Collapsed" />
+                                       Foreground="{DynamicResource Edgehop.Brush.Warning}" Visibility="Collapsed" />
                         </DockPanel>
                     </StackPanel>
                 </materialDesign:Card>

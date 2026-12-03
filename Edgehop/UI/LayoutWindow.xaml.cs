@@ -24,12 +24,15 @@ public partial class LayoutWindow : Window
     private const double MinOverlap = 16;
     private const double Gap = 30;
 
-    // Material UI palette, as in App.xaml.
-    private static readonly Brush SelfFill = Frozen("#E3F2FD");
-    private static readonly Brush SelfBorder = Frozen("#1976D2");
-    private static readonly Brush ConnectedBorder = Frozen("#2E7D32");
-    private static readonly Brush MutedText = Frozen("#99000000");
-    private static readonly Brush ErrorText = Frozen("#D32F2F");
+    // Material UI palette, as in App.xaml: the light theme's colours, or the dark theme's lighter ones
+    // (UI/AppTheme). Picked when the window opens.
+    private static bool Dark => AppTheme.IsDark;
+    private static Brush SelfFill => Dark ? Frozen("#1E3A5F") : Frozen("#E3F2FD");
+    private static Brush SelfBorder => Dark ? Frozen("#90CAF9") : Frozen("#1976D2");
+    private static Brush ConnectedFill => AppTheme.Brush("MaterialDesign.Brush.Card.Background");
+    private static Brush ConnectedBorder => Dark ? Frozen("#66BB6A") : Frozen("#2E7D32");
+    private static Brush MutedText => AppTheme.Brush("MaterialDesign.Brush.ForegroundLight");
+    private static Brush ErrorText => Dark ? Frozen("#F44336") : Frozen("#D32F2F");
 
     private readonly ConfigurationManager _configuration;
     private readonly Guid _selfId;
@@ -73,7 +76,7 @@ public partial class LayoutWindow : Window
             }
 
             _monitors[device.DeviceId] = screens;
-            status[device.DeviceId] = ("Connected", Brushes.White, ConnectedBorder);
+            status[device.DeviceId] = ("Connected", ConnectedFill, ConnectedBorder);
         }
 
         _shown.UnionWith(_monitors.Keys);
