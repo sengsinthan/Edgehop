@@ -105,61 +105,58 @@ public sealed class EdgeSwitchingTests
         Assert.Equal(EdgeContact.Pushing, ScreenManager.GetEdgeContact(monitors, ScreenEdge.Right, 3900, 900, Corner));
     }
 
-    // ---- Mapping ----
+    // ---- Mapping (one to one, at the link's offset) ----
 
-    [Theory]
-    [InlineData(0, 1080, 1440, 0)]
-    [InlineData(1079, 1080, 1440, 1439)]   // last pixel to last pixel
-    [InlineData(539, 1080, 1440, 719)]     // middle stays in the middle
-    [InlineData(1439, 1440, 1080, 1079)]
-    [InlineData(720, 1440, 2160, 1080)]
-    [InlineData(2159, 2160, 1080, 1079)]
-    [InlineData(-50, 1080, 1440, 0)]       // out of range clamps
-    [InlineData(5000, 1080, 1440, 1439)]
-    public void MapAlong_IsProportional(int value, int fromLength, int toLength, int expected)
-    {
-        Assert.Equal(expected, ScreenManager.MapAlong(value, 0, fromLength, 0, toLength));
-    }
-
-    [Fact]
-    public void MapAlong_HonoursOrigins()
-    {
-        Assert.Equal(-1440, ScreenManager.MapAlong(0, 0, 1080, -1440, 1440));
-        Assert.Equal(-1, ScreenManager.MapAlong(1079, 0, 1080, -1440, 1440));
-        Assert.Equal(0, ScreenManager.MapAlong(-1080, -1080, 1080, 0, 1440));
-    }
+    private static readonly ScreenRect[] StackedServer = [new(0, 0, 1920, 1200), new(0, -1080, 1920, 1080)]; // main below, one above
 
     [Theory]
     [InlineData(1920, 1080, 2560, 1440)]
     [InlineData(2560, 1440, 1920, 1080)]
-    [InlineData(1920, 1080, 3840, 2160)]
-    [InlineData(3840, 2160, 2560, 1440)]
     [InlineData(2560, 1600, 3840, 2160)] // 150% DPI changes nothing: everything is physical pixels
-    public void ServerToClientAndBack_KeepsTheProportionalPosition(int serverWidth, int serverHeight, int clientWidth, int clientHeight)
+    public void ServerToClientAndBack_KeepsTheSameHeight(int serverWidth, int serverHeight, int clientWidth, int clientHeight)
     {
         ScreenRect[] server = [new(0, 0, serverWidth, serverHeight)];
         ScreenRect[] client = [new(0, 0, clientWidth, clientHeight)];
-        var y = serverHeight / 4;
+        const int y = 300;
 
-        // Client on the right: enter on its left edge.
-        var (cx, cy) = ScreenManager.MapAcrossEdge(server, client, ScreenEdge.Right, serverWidth - 1, y, inset: 0);
-        Assert.Equal(0, cx);
-        Assert.Equal(ScreenManager.MapAlong(y, 0, serverHeight, 0, clientHeight), cy);
+        // Client on the right: enter on its left edge, same y.
+        Assert.Equal((0, y), ScreenManager.MapAcrossEdge(server, client, ScreenEdge.Right, serverWidth + 20, y, offset: 0, inset: 0));
 
-        // Return through the client's left edge: one pixel inside the server's right edge, same height.
-        var (sx, sy) = ScreenManager.MapAcrossEdge(client, server, ScreenEdge.Left, cx, cy, inset: 1);
-        Assert.Equal(serverWidth - 2, sx);
-        Assert.InRange(sy, y - 1, y + 1); // rounding both ways
+        // Return through the client's left edge: one pixel inside the server's right edge, same y.
+        Assert.Equal((serverWidth - 2, y), ScreenManager.MapAcrossEdge(client, server, ScreenEdge.Left, -5, y, offset: 0, inset: 1));
+    }
+
+    [Fact]
+    public void Offset_ShiftsThePositionAlongTheSide_BothWays()
+    {
+        ScreenRect[] client = [new(0, 0, 2560, 1440)];
+        var link = new LayoutLink(Guid.Empty, ScreenEdge.Right, Guid.Empty, Offset: 200); // client's top at server y=200
+
+        Assert.Equal((0, 300), ScreenManager.MapAcrossEdge([Hd], client, ScreenEdge.Right, 1919, 500, link.Offset, inset: 0));
+        Assert.Equal((1918, 500), ScreenManager.MapAcrossEdge(client, [Hd], ScreenEdge.Left, 0, 300, link.Reversed().Offset, inset: 1));
+    }
+
+    [Fact]
+    public void StackedServer_ClientBesideTheMainMonitor_TopsLineUp()
+    {
+        ScreenRect[] client = [Hd];
+
+        // Offset 0: the client's top lines up with the main monitor's top, not with the monitor above it.
+        Assert.Equal((0, 100), ScreenManager.MapAcrossEdge(StackedServer, client, ScreenEdge.Right, 1919, 100, offset: 0, inset: 0));
+        Assert.Equal((1918, 100), ScreenManager.MapAcrossEdge(client, StackedServer, ScreenEdge.Left, 0, 100, offset: 0, inset: 1));
+
+        // Beside the upper monitor instead: offset -1080.
+        Assert.Equal((0, 80), ScreenManager.MapAcrossEdge(StackedServer, client, ScreenEdge.Right, 1919, -1000, offset: -1080, inset: 0));
+        Assert.Equal((1918, -1000), ScreenManager.MapAcrossEdge(client, StackedServer, ScreenEdge.Left, 0, 80, offset: 1080, inset: 1));
     }
 
     [Theory]
-    [InlineData(ScreenEdge.Left, 2559, 720)]
-    [InlineData(ScreenEdge.Right, 0, 720)]
-    [InlineData(ScreenEdge.Top, 1280, 1439)]
-    [InlineData(ScreenEdge.Bottom, 1280, 0)]
+    [InlineData(ScreenEdge.Left, 2559, 540)]
+    [InlineData(ScreenEdge.Right, 0, 540)]
+    [InlineData(ScreenEdge.Top, 960, 1439)]
+    [InlineData(ScreenEdge.Bottom, 960, 0)]
     public void MapAcrossEdge_EntersOnTheFacingSide(ScreenEdge edge, int expectedX, int expectedY)
     {
-        ScreenRect[] server = [Hd];
         ScreenRect[] client = [new(0, 0, 2560, 1440)];
         var (x, y) = edge switch
         {
@@ -169,34 +166,36 @@ public sealed class EdgeSwitchingTests
             _ => (960, 1079),
         };
 
-        Assert.Equal((expectedX, expectedY), ScreenManager.MapAcrossEdge(server, client, edge, x, y, inset: 0));
+        Assert.Equal((expectedX, expectedY), ScreenManager.MapAcrossEdge([Hd], client, edge, x, y, offset: 0, inset: 0));
     }
 
     [Fact]
-    public void MapAcrossEdge_ClientWithOffsetMonitors_LandsOnAMonitor()
+    public void TryEnter_PicksTheMonitorFacingTheOtherComputer()
     {
-        // Client: a small monitor on the left, starting 600 px down, next to a big one.
+        // Client: a small monitor on the left, from y=600 down, next to a big one.
         ScreenRect[] client = [new(0, 0, 2560, 1440), new(-1280, 600, 1280, 720)];
 
-        // Entering high up on the client's left side: the bounding box's left column is empty there.
-        var (x, y) = ScreenManager.MapAcrossEdge([Hd], client, ScreenEdge.Right, 1919, 100, inset: 0);
+        Assert.True(ScreenManager.TryEnter(client, ScreenEdge.Right, 700, 0, out var x, out var y));
+        Assert.Equal((-1280, 700), (x, y)); // the small one is outermost on the left
 
-        Assert.Contains(client, m => m.Contains(x, y));
-        Assert.Equal((-1280, 600), (x, y)); // the nearest point is the top of the small monitor facing the server
+        Assert.True(ScreenManager.TryEnter(client, ScreenEdge.Right, 100, 0, out x, out y));
+        Assert.Equal((0, 100), (x, y)); // above the small one, the big one faces the server
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1080)]
+    [InlineData(5000)]
+    public void TryEnter_NothingThere_IsFalse(int along)
+    {
+        Assert.False(ScreenManager.TryEnter([Hd], ScreenEdge.Right, along, 0, out _, out _));
     }
 
     [Fact]
-    public void MapAcrossEdge_ServerWithMonitorLeftOfPrimary_UsesWholeBoundingBox()
+    public void MapAcrossEdge_WhereNothingFaces_LandsOnTheNearestMonitor()
     {
-        ScreenRect[] server = [Hd, new(-1920, 0, 1920, 1080)];
-        ScreenRect[] client = [new(0, 0, 1920, 1080)];
-
-        // Client above: x spans both server monitors (-1920..1919) onto the client's 0..1919.
-        var (x, y) = ScreenManager.MapAcrossEdge(server, client, ScreenEdge.Top, -1920, 0, inset: 0);
-        Assert.Equal((0, 1079), (x, y));
-
-        (x, _) = ScreenManager.MapAcrossEdge(server, client, ScreenEdge.Top, 1919, 0, inset: 0);
-        Assert.Equal(1919, x);
+        Assert.Equal((0, 1079), ScreenManager.MapAcrossEdge(StackedServer, [Hd], ScreenEdge.Right, 1919, 1150, offset: 0, inset: 0));
+        Assert.Equal((0, 0), ScreenManager.MapAcrossEdge(StackedServer, [Hd], ScreenEdge.Right, 1919, -500, offset: 0, inset: 0));
     }
 
     [Fact]

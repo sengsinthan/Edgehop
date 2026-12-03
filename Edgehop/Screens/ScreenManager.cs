@@ -157,39 +157,70 @@ public static unsafe class ScreenManager
 
     /// <summary>
     /// Maps a cursor leaving <paramref name="from"/> through its <paramref name="edge"/> onto
-    /// <paramref name="to"/> (the computer beyond that edge): the position along the edge keeps its
-    /// proportion between the two bounding boxes, and the result lies <paramref name="inset"/>
-    /// pixels inside the opposite side of <paramref name="to"/>, clamped onto one of its monitors.
+    /// <paramref name="to"/> (the computer beyond that edge), one to one like Windows does between its own
+    /// monitors: <paramref name="offset"/> is where <paramref name="to"/>'s origin (the top-left of its
+    /// primary monitor) lies along that side, in <paramref name="from"/>'s pixels (<see cref="LayoutLink.Offset"/>).
+    /// The result lies <paramref name="inset"/> pixels inside the facing monitor of <paramref name="to"/>.
+    /// Where no monitor faces that spot (edge routing never switches there), the nearest point on one is used.
     /// </summary>
     public static (int X, int Y) MapAcrossEdge(
-        ReadOnlySpan<ScreenRect> from, ReadOnlySpan<ScreenRect> to, ScreenEdge edge, int x, int y, int inset)
+        ReadOnlySpan<ScreenRect> from, ReadOnlySpan<ScreenRect> to, ScreenEdge edge, int x, int y, int offset, int inset)
     {
-        var a = GetBounds(from);
+        var (cx, cy) = Clamp(from, x, y);
+        var along = (edge is ScreenEdge.Left or ScreenEdge.Right ? cy : cx) - offset;
+        if (TryEnter(to, edge, along, inset, out var tx, out var ty))
+            return (tx, ty);
+
         var b = GetBounds(to);
-
-        var (tx, ty) = edge switch
+        (tx, ty) = edge switch
         {
-            ScreenEdge.Left => (b.Right - 1 - Math.Min(inset, b.Width - 1), MapAlong(y, a.Y, a.Height, b.Y, b.Height)),
-            ScreenEdge.Right => (b.X + Math.Min(inset, b.Width - 1), MapAlong(y, a.Y, a.Height, b.Y, b.Height)),
-            ScreenEdge.Top => (MapAlong(x, a.X, a.Width, b.X, b.Width), b.Bottom - 1 - Math.Min(inset, b.Height - 1)),
-            _ => (MapAlong(x, a.X, a.Width, b.X, b.Width), b.Y + Math.Min(inset, b.Height - 1)),
+            ScreenEdge.Left => (b.Right - 1, along),
+            ScreenEdge.Right => (b.X, along),
+            ScreenEdge.Top => (along, b.Bottom - 1),
+            _ => (along, b.Y),
         };
-
         return Clamp(to, tx, ty);
     }
 
     /// <summary>
-    /// Proportional position: the first pixel of one range maps to the first of the other and the
-    /// last to the last, rounding to the nearest pixel in between.
+    /// Where the cursor enters <paramref name="to"/> after crossing the <paramref name="edge"/> of the computer
+    /// before it, at <paramref name="along"/> (y for Left/Right, x for Top/Bottom) in <paramref name="to"/>'s
+    /// pixels: on the outermost monitor on the entry side that spans that position, <paramref name="inset"/>
+    /// pixels in. False if no monitor spans it: the screens don't touch there. Allocation-free (hook thread).
     /// </summary>
-    public static int MapAlong(int value, int fromStart, int fromLength, int toStart, int toLength)
+    public static bool TryEnter(ReadOnlySpan<ScreenRect> to, ScreenEdge edge, int along, int inset, out int x, out int y)
     {
-        if (fromLength <= 1 || toLength <= 1)
-            return toStart;
+        (x, y) = (0, 0);
+        var found = false;
+        foreach (var m in to)
+        {
+            var spans = edge is ScreenEdge.Left or ScreenEdge.Right
+                ? m.Y <= along && along < m.Bottom
+                : m.X <= along && along < m.Right;
+            if (!spans)
+                continue;
 
-        var offset = (long)Math.Clamp(value - fromStart, 0, fromLength - 1);
-        var span = fromLength - 1L;
-        return toStart + (int)((offset * (toLength - 1) + span / 2) / span);
+            // Entering through the side facing the computer we came from: Right of it means our left side.
+            var (ex, ey) = edge switch
+            {
+                ScreenEdge.Right => (m.X + Math.Min(inset, m.Width - 1), along),
+                ScreenEdge.Left => (m.Right - 1 - Math.Min(inset, m.Width - 1), along),
+                ScreenEdge.Bottom => (along, m.Y + Math.Min(inset, m.Height - 1)),
+                _ => (along, m.Bottom - 1 - Math.Min(inset, m.Height - 1)),
+            };
+
+            var outer = !found || edge switch
+            {
+                ScreenEdge.Right => ex < x,
+                ScreenEdge.Left => ex > x,
+                ScreenEdge.Bottom => ey < y,
+                _ => ey > y,
+            };
+            if (outer)
+                (x, y, found) = (ex, ey, true);
+        }
+
+        return found;
     }
 
     /// <summary>

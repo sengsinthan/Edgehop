@@ -85,7 +85,7 @@ public sealed unsafe class InputCapture : IDisposable
     private ScreenRect[] _targetMonitors = [];
     private int _cornerSize;
     private readonly EdgeDwell _dwell = new(AppConfig.DefaultSwitchDelayMs);
-    private readonly Func<Guid, bool> _isReachable; // cached: no allocation per mouse event
+    private readonly Func<Guid, ScreenRect[]?> _screensOf; // cached: no allocation per mouse event
     private ScreenEdge _pushEdge;
     private ScreenEdge _switchEdge;
     private readonly MotionScaler _pointerScale = new(); // the target client's pointer speed
@@ -93,6 +93,7 @@ public sealed unsafe class InputCapture : IDisposable
     private bool _guardBlocked;                          // a game or full-screen program is in front: edges don't switch
     private volatile bool _requestedGuard;               // what ForegroundWatch asked for; copied in on the hook thread
     private Guid _switchTarget;
+    private int _switchOffset;                           // the crossed link's LayoutLink.Offset
     private POINT _edgePoint;
 
     // After a switch moves the cursor, the next move event may have been computed from the old
@@ -104,7 +105,7 @@ public sealed unsafe class InputCapture : IDisposable
     {
         _connections = connections;
         _configuration = configuration;
-        _isReachable = id => id == _selfId || _connections.IsClientReachable(id);
+        _screensOf = id => id == _selfId ? _localMonitors : _connections.GetClientScreens(id);
     }
 
     /// <summary>Raised on the hook thread (outside callbacks) when control moves to a client (true) or back (false).</summary>
@@ -351,8 +352,8 @@ public sealed unsafe class InputCapture : IDisposable
 
         // The matching spot on the facing edge of the next computer.
         var (x, y) = _remote
-            ? ScreenManager.MapAcrossEdge(_targetMonitors, screens, _switchEdge, _cursor!.X, _cursor.Y, inset: 0)
-            : ScreenManager.MapAcrossEdge(_localMonitors, screens, _switchEdge, _edgePoint.X, _edgePoint.Y, inset: 0);
+            ? ScreenManager.MapAcrossEdge(_targetMonitors, screens, _switchEdge, _cursor!.X, _cursor.Y, _switchOffset, inset: 0)
+            : ScreenManager.MapAcrossEdge(_localMonitors, screens, _switchEdge, _edgePoint.X, _edgePoint.Y, _switchOffset, inset: 0);
         MoveControlTo(_switchTarget, screens, x, y, "edge");
     }
 
@@ -535,7 +536,7 @@ public sealed unsafe class InputCapture : IDisposable
         // Through the edge: the matching spot on this computer's edge (one pixel inside, so it
         // isn't already pushing back). Otherwise: where the cursor was before control left.
         var (x, y) = reason == LeaveReason.Edge
-            ? ScreenManager.MapAcrossEdge(_targetMonitors, _localMonitors, _switchEdge, _cursor!.X, _cursor.Y, inset: 1)
+            ? ScreenManager.MapAcrossEdge(_targetMonitors, _localMonitors, _switchEdge, _cursor!.X, _cursor.Y, _switchOffset, inset: 1)
             : (_savedLocal.X, _savedLocal.Y);
 
         _remote = false;
@@ -795,14 +796,13 @@ public sealed unsafe class InputCapture : IDisposable
             return false;
         }
 
-        var contact = ScreenLayout.FindEdge(_links, _selfId, _localMonitors, info->pt.X, info->pt.Y, _cornerSize, _isReachable,
-            out var edge, out var neighbor);
-        if (!DwellOn(contact, edge, info->time))
+        var contact = ScreenLayout.FindEdge(_links, _selfId, _localMonitors, info->pt.X, info->pt.Y, _cornerSize, _screensOf, out var link);
+        if (!DwellOn(contact, link.Edge, info->time))
             return false;
 
         var (x, y) = ScreenManager.Clamp(_localMonitors, info->pt.X, info->pt.Y);
         _edgePoint = new POINT { X = x, Y = y };
-        RequestEdgeCrossing(edge, neighbor);
+        RequestEdgeCrossing(link);
         return true;
     }
 
@@ -835,10 +835,9 @@ public sealed unsafe class InputCapture : IDisposable
             return;
         }
 
-        var contact = ScreenLayout.FindEdge(_links, _target, _targetMonitors, requestedX, requestedY, _cornerSize, _isReachable,
-            out var edge, out var neighbor);
-        if (DwellOn(contact, edge, info->time))
-            RequestEdgeCrossing(edge, neighbor);
+        var contact = ScreenLayout.FindEdge(_links, _target, _targetMonitors, requestedX, requestedY, _cornerSize, _screensOf, out var link);
+        if (DwellOn(contact, link.Edge, info->time))
+            RequestEdgeCrossing(link);
     }
 
     /// <summary>The dwell timer, restarted when the push moves to a different edge.</summary>
@@ -853,10 +852,11 @@ public sealed unsafe class InputCapture : IDisposable
         return _dwell.Update(contact, time);
     }
 
-    private void RequestEdgeCrossing(ScreenEdge edge, Guid neighbor)
+    private void RequestEdgeCrossing(LayoutLink link)
     {
-        _switchEdge = edge;
-        _switchTarget = neighbor;
+        _switchEdge = link.Edge;
+        _switchTarget = link.To;
+        _switchOffset = link.Offset;
         PostThreadMessageW(_threadId, WM_APP_EDGE, 0, 0);
     }
 
