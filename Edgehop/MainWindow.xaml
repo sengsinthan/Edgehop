@@ -70,6 +70,30 @@
                 </StackPanel>
             </materialDesign:Card>
 
+            <!-- Firewall (shown only while Windows Firewall keeps Edgehop's port closed) -->
+            <materialDesign:Card x:Name="FirewallPanel" Visibility="Collapsed" BorderThickness="2" BorderBrush="{StaticResource WarningText}">
+                <materialDesign:Card.Style>
+                    <Style TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
+                        <Setter Property="Padding" Value="20,16" />
+                        <Setter Property="Margin" Value="0,0,0,16" />
+                    </Style>
+                </materialDesign:Card.Style>
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <materialDesign:PackIcon Kind="ShieldAlertOutline" Style="{StaticResource HeadingIcon}" Foreground="{StaticResource WarningText}" />
+                        <TextBlock x:Name="FirewallTitle" Style="{StaticResource Heading}" TextWrapping="Wrap" />
+                    </DockPanel>
+                    <TextBlock x:Name="FirewallDetailText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="FixFirewallButton" Content="Fix" Click="FixFirewall_Click" Margin="0,0,8,0" />
+                        <Button x:Name="NetworkSettingsButton" Content="Open network settings" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                Click="NetworkSettings_Click" Margin="0,0,8,0" />
+                        <Button Content="Hide" Style="{StaticResource MaterialDesignFlatButton}" Click="HideFirewall_Click"
+                                ToolTip="Hide this warning until something changes" />
+                    </StackPanel>
+                </StackPanel>
+            </materialDesign:Card>
+
             <!-- Pairing (shown only while pairing) -->
             <materialDesign:Card x:Name="PairingPanel" Visibility="Collapsed" BorderThickness="2"
                                  BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
@@ -190,6 +214,7 @@
                                 <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,10" />
                                 <TextBlock Style="{StaticResource Muted}" LineHeight="22">
                                     <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the next computer" /><LineBreak />
+                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+1…8" /><Run Text="  move them to that computer (its number is in Paired computers)" /><LineBreak />
                                     <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back here" /><LineBreak />
                                     <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+S" /><Run Text="  pause or resume switching" /><LineBreak />
                                     <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+Esc" /><Run Text="  emergency: always returns control here" />
@@ -229,19 +254,23 @@
                                 <Grid Margin="0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <Ellipse Width="10" Height="10" Margin="0,6,12,0" VerticalAlignment="Top" Fill="{Binding StatusBrush}" />
-                                    <StackPanel Grid.Column="1">
+                                    <TextBlock Text="{Binding Number}" Visibility="{Binding NumberVisibility}" ToolTip="{Binding NumberToolTip}"
+                                               Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" MinWidth="14" Margin="0,0,10,0"
+                                               Foreground="{DynamicResource MaterialDesign.Brush.Primary}" VerticalAlignment="Top" />
+                                    <Ellipse Grid.Column="1" Width="10" Height="10" Margin="0,6,12,0" VerticalAlignment="Top" Fill="{Binding StatusBrush}" />
+                                    <StackPanel Grid.Column="2">
                                         <TextBlock Text="{Binding Name}" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" />
                                         <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" />
                                     </StackPanel>
-                                    <Button Grid.Column="2" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
+                                    <Button Grid.Column="3" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
                                             Style="{StaticResource MaterialDesignOutlinedButton}"
                                             Visibility="{Binding ActionVisibility}" Click="DeviceAction_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                    <Button Grid.Column="3" Content="Unpair" Visibility="{Binding UnpairVisibility}"
+                                    <Button Grid.Column="4" Content="Unpair" Visibility="{Binding UnpairVisibility}"
                                             Style="{StaticResource MaterialDesignFlatButton}"
                                             Click="Unpair_Click" Margin="4,0,0,0" VerticalAlignment="Center" />
                                 </Grid>
@@ -262,6 +291,12 @@
                               Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
                     <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
+                    <CheckBox x:Name="ShowSwitchLabelCheck" Content="Show this computer's name when the mouse and keyboard arrive"
+                              Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
+                    <CheckBox x:Name="HighlightCursorCheck" Content="Highlight the cursor when they arrive" Margin="0,8,0,0"
+                              Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
+                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
+                               Text="Shown for about a second where the cursor appears. It never takes the keyboard or clicks away." />
                     <CheckBox x:Name="AutostartCheck" Content="Start with Windows" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
                     <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Starts in the notification area. Closing this window keeps Edgehop running there; use Exit in its menu to quit." />

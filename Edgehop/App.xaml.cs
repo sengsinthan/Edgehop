@@ -34,12 +34,21 @@ public partial class App : Application
     private Updater? _updater;
     private Version? _announcedUpdate; // the tray balloon appears once per version per session
     private string? _pendingSetup;     // a verified setup to start as the very last step of OnExit
+    private readonly SwitchOverlay _overlay = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+        // Started elevated by the firewall warning's Fix button: change the firewall rules for this exe and
+        // quit. Before the single-instance check, since the normal copy is running and waiting for it.
+        if (FirewallCheck.TryParseFixArguments(e.Args, out var fixProtocol, out var fixPort))
+        {
+            Shutdown(FirewallCheck.ApplyFix(fixProtocol, fixPort));
+            return;
+        }
+
+        _singleInstanceMutex =new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
             _singleInstanceMutex.Dispose();
@@ -107,6 +116,19 @@ public partial class App : Application
             "It keeps sharing the mouse and keyboard from here. Right-click the icon to exit.");
         _connections.StatusChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _capture.ModeChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
+
+        // Where the mouse and keyboard just arrived: on the client when the server enters it, on the
+        // server when control comes back (the cursor is already where it returned to).
+        _connections.InputReceived += message =>
+        {
+            if (message is EnterMessage enter)
+                Dispatcher.InvokeAsync(() => ShowArrival(enter.X, enter.Y));
+        };
+        _capture.ModeChanged += remote =>
+        {
+            if (!remote)
+                Dispatcher.InvokeAsync(() => ShowArrival(null, null));
+        };
         _capture.PausedChanged += _ => Dispatcher.InvokeAsync(UpdateTray);
         _updater.OfferChanged += () => Dispatcher.InvokeAsync(OnUpdateOfferChanged);
         _window.InstallUpdateRequested += InstallUpdate;
@@ -151,6 +173,7 @@ public partial class App : Application
             _showWindowEvent?.Dispose();
             _updater?.Dispose();
             _tray?.Dispose();
+            _overlay.Close();
             _clipboard?.Dispose();
             _capture?.Stop();
             if (_discovery is not null)
@@ -237,6 +260,29 @@ public partial class App : Application
     }
 
     private void ShowWindow() => _window?.ShowFromTray();
+
+    /// <summary>The switch label and cursor ring, if turned on. (x, y) is where the cursor arrived; null: where it is now.</summary>
+    private void ShowArrival(int? x, int? y)
+    {
+        if (_configuration?.Config is not { } config || !(config.ShowSwitchLabel || config.HighlightCursor))
+            return;
+
+        if (x is null || y is null)
+        {
+            if (!NativeMethods.GetCursorPos(out var cursor))
+                return;
+            (x, y) = (cursor.X, cursor.Y);
+        }
+
+        try
+        {
+            _overlay.Show(config.DisplayName, x.Value, y.Value, config.ShowSwitchLabel, config.HighlightCursor);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Couldn't show the switch label.", ex); // cosmetic: an exception escaping here would end the app
+        }
+    }
 
     /// <summary>Tray menu Exit: really quit (everything is released in <see cref="OnExit"/>).</summary>
     private void ExitApplication()

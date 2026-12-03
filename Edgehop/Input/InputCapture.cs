@@ -41,6 +41,7 @@ public sealed unsafe class InputCapture : IDisposable
     private const uint WM_APP_CHECK = WM_APP + 7;   // a client disconnected: leave it if it was the target
     private const uint WM_APP_PAUSE = WM_APP + 8;   // wParam: 0 resume, 1 pause, 2 toggle (hotkey)
     private const uint WM_APP_DESKTOP = WM_APP + 9; // the input desktop changed (secure screen shown or closed)
+    private const uint WM_APP_JUMP = WM_APP + 10;   // hotkey: to client number wParam (1–8)
 
     private const int ModLeftCtrl = 1 << 0;
     private const int ModRightCtrl = 1 << 1;
@@ -234,6 +235,9 @@ public sealed unsafe class InputCapture : IDisposable
                     case WM_APP_NEXT:
                         SwitchToNextClient();
                         continue;
+                    case WM_APP_JUMP:
+                        JumpToClient((int)msg.wParam);
+                        continue;
                     case WM_APP_EDGE:
                         CrossEdge();
                         continue;
@@ -362,6 +366,42 @@ public sealed unsafe class InputCapture : IDisposable
         if (_connections.GetClientScreens(next) is { } screens)
             MoveControlTo(next, screens, screens[0].Center.X, screens[0].Center.Y, "hotkey");
     }
+
+    /// <summary>
+    /// Hotkey Ctrl+Alt+Shift+N: control goes to computer N in the device list (<see cref="AppConfig.NumberedClients"/>),
+    /// entering at the centre of its primary monitor.
+    /// </summary>
+    private void JumpToClient(int number)
+    {
+        if (_paused)
+        {
+            Notify("Switching is paused. Press Ctrl+Alt+Shift+S to resume.");
+            return;
+        }
+
+        var clients = _configuration.Config.NumberedClients();
+        if (number < 1 || number > clients.Count)
+        {
+            Notify($"There is no computer {number}. The numbers are in the list of paired computers.");
+            return;
+        }
+
+        var client = clients[number - 1];
+        if (_remote && client.DeviceId == _target)
+            return;
+
+        if (_connections.GetClientScreens(client.DeviceId) is not { Length: > 0 } screens)
+        {
+            Notify($"{client.Name} (computer {number}) is not connected.");
+            return;
+        }
+
+        MoveControlTo(client.DeviceId, screens, screens[0].Center.X, screens[0].Center.Y, $"hotkey {number}");
+    }
+
+    /// <summary>The client number (1–8) for a top-row digit key, or 0 for any other key.</summary>
+    internal static int HotkeyNumber(uint vk) =>
+        vk is >= VK_1 and < VK_1 + AppConfig.MaxHotkeyNumber ? (int)(vk - VK_1 + 1) : 0;
 
     /// <summary>Moves control to a client, from this computer or from another client.</summary>
     private void MoveControlTo(Guid target, ScreenRect[] screens, int x, int y, string how)
@@ -608,8 +648,8 @@ public sealed unsafe class InputCapture : IDisposable
     }
 
     /// <summary>
-    /// Hotkeys first (Ctrl+Alt+Shift+→ to the next client, +← back, +S pause, +Esc emergency return; always
-    /// suppressed), then every other key goes where <see cref="KeyRouter"/> says.
+    /// Hotkeys first (Ctrl+Alt+Shift+→ to the next client, +1…8 to that client, +← back, +S pause, +Esc emergency
+    /// return; always suppressed), then every other key goes where <see cref="KeyRouter"/> says.
     /// </summary>
     private bool OnKey(uint message, KBDLLHOOKSTRUCT* info)
     {
@@ -634,7 +674,7 @@ public sealed unsafe class InputCapture : IDisposable
             return true;
         }
 
-        if (down && vk is VK_ESCAPE or VK_LEFT or VK_RIGHT or VK_S && HotkeyModifiersHeld())
+        if (down && (vk is VK_ESCAPE or VK_LEFT or VK_RIGHT or VK_S || HotkeyNumber(vk) != 0) && HotkeyModifiersHeld())
         {
             HandleHotkey(vk);
             return true;
@@ -662,7 +702,8 @@ public sealed unsafe class InputCapture : IDisposable
             VK_RIGHT => PostThreadMessageW(_threadId, WM_APP_NEXT, 0, 0),
             VK_LEFT => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Hotkey, 0),
             VK_S => PostThreadMessageW(_threadId, WM_APP_PAUSE, 2, 0),
-            _ => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Emergency, 0),
+            VK_ESCAPE => PostThreadMessageW(_threadId, WM_APP_LEAVE, (nuint)LeaveReason.Emergency, 0),
+            _ => PostThreadMessageW(_threadId, WM_APP_JUMP, (nuint)HotkeyNumber(vk), 0),
         };
         _suppressKeyUp = vk;
 

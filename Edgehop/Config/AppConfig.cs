@@ -56,6 +56,22 @@ public sealed class AppConfig
     /// <summary>Pixels at each end of a switch edge that never switch (screen corners).</summary>
     public int CornerSize { get; set; } = DefaultCornerSize;
 
+    /// <summary>Show this computer's name for a moment when the mouse and keyboard arrive here.</summary>
+    public bool ShowSwitchLabel { get; set; } = true;
+
+    /// <summary>Also draw a shrinking ring around the cursor when they arrive, so it's easy to find.</summary>
+    public bool HighlightCursor { get; set; }
+
+    /// <summary>
+    /// Server: the paired computers in numbered order (by name), as shown in the device list. Computer N
+    /// is reached with Ctrl+Alt+Shift+N (1–<see cref="MaxHotkeyNumber"/>). Offline computers keep their numbers.
+    /// </summary>
+    public IReadOnlyList<PairedDevice> NumberedClients() =>
+        PairedDevices.OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(d => d.DeviceId).ToList();
+
+    /// <summary>The highest Ctrl+Alt+Shift+digit hotkey: one per client a server can have.</summary>
+    public const int MaxHotkeyNumber = 8;
+
     public const int DefaultSwitchDelayMs = 150;
     public const int MaxSwitchDelayMs = 2000;
     public const int DefaultCornerSize = 10;

@@ -66,6 +66,7 @@ internal static unsafe partial class NativeMethods
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LEFT = 0x25;
     public const int VK_RIGHT = 0x27;
+    public const int VK_1 = 0x31; // top-row digits: VK_1 + n - 1 (shift doesn't change the virtual key)
     public const int VK_S = 0x53;
     public const int VK_LWIN = 0x5B;
     public const int VK_RWIN = 0x5C;
@@ -255,4 +256,30 @@ internal static unsafe partial class NativeMethods
     public static partial bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
 
     public static bool IsKeyDown(int vKey) => (GetAsyncKeyState(vKey) & 0x8000) != 0;
+
+    // ---- Overlay windows (UI/SwitchOverlay): click-through, never activated, placed in physical pixels ----
+
+    public const int GWL_EXSTYLE = -20;
+    public const nint WS_EX_TRANSPARENT = 0x00000020;
+    public const nint WS_EX_TOOLWINDOW = 0x00000080;
+    public const nint WS_EX_NOACTIVATE = 0x08000000;
+    public const nint HWND_TOPMOST = -1;
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    public static partial nint GetWindowLongPtr(nint hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    public static partial nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetWindowRect(nint hWnd, out RECT lpRect);
 }

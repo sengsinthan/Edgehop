@@ -56,6 +56,8 @@ public partial class MainWindow : Window
             $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
 
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
+        ShowSwitchLabelCheck.IsChecked = config.ShowSwitchLabel;
+        HighlightCursorCheck.IsChecked = config.HighlightCursor;
         AutostartCheck.IsChecked = Autostart.IsEnabled();
         CheckForUpdatesCheck.IsChecked = config.CheckForUpdates;
         VersionText.Text = updater.CurrentVersion is { } version ? $"Version {version.ToString(3)}" : "Development build";
@@ -72,7 +74,13 @@ public partial class MainWindow : Window
 
         // Refreshes countdowns (reconnect, pairing window).
         _clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Render(_status), Dispatcher);
-        Closed += (_, _) => _clock.Stop();
+        _firewallDelay = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => CheckFirewall(), Dispatcher) { IsEnabled = false };
+        Closed += (_, _) =>
+        {
+            _clock.Stop();
+            _firewallDelay.Stop();
+        };
+        CheckFirewall();
 
         Render(_status);
         _initializing = false;
@@ -95,6 +103,124 @@ public partial class MainWindow : Window
         ListeningText.Text = addresses.Count > 0
             ? string.Create(CultureInfo.InvariantCulture, $"Port {port}. Enter one of these addresses on the other computer:")
             : string.Create(CultureInfo.InvariantCulture, $"Port {port}. No network address found. Check the network connection.");
+
+        // The network type (domain, private, public) may have changed with the network. The timer is null while
+        // the constructor runs; it checks once itself.
+        _firewallDelay?.Stop();
+        _firewallDelay?.Start(); // networks change in bursts: check once things settle
+    }
+
+    // ---- Firewall warning ----
+
+    private readonly DispatcherTimer _firewallDelay;
+    private FirewallResult? _firewall;       // the latest result
+    private FirewallResult? _firewallHidden; // the result the user hid: shown again only when it changes
+    private int _firewallCheck;              // a newer check's result wins over an older one still running
+    private bool _fixingFirewall;
+
+    /// <summary>Checks whether Windows Firewall lets this role's port in (off the UI thread), then shows or hides the warning.</summary>
+    private async void CheckFirewall()
+    {
+        _firewallDelay.Stop();
+        var config = _configuration.Config;
+        var (protocol, port) = config.Role == DeviceRole.Server
+            ? (FirewallProtocol.Tcp, config.Port)
+            : (FirewallProtocol.Udp, DeviceDiscovery.DefaultPort); // the client only listens for discovery
+        var check = ++_firewallCheck;
+        var result = await Task.Run(() => FirewallCheck.Check(protocol, port));
+        if (check == _firewallCheck)
+            ShowFirewall(result);
+    }
+
+    private void ShowFirewall(FirewallResult result)
+    {
+        _firewall = result;
+        var show = result.IsProblem && result != _firewallHidden;
+        FirewallPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+            return;
+
+        (FirewallTitle.Text, FirewallDetailText.Text) = FirewallCheck.Describe(result);
+        FixFirewallButton.Visibility = result.CanFix ? Visibility.Visible : Visibility.Collapsed;
+        FixFirewallButton.IsEnabled = !_fixingFirewall;
+        NetworkSettingsButton.Visibility = result.OnPublicNetwork ? Visibility.Visible : Visibility.Collapsed;
+        NetworkSettingsButton.Style = (Style)FindResource(result.CanFix ? "MaterialDesignOutlinedButton" : "MaterialDesignRaisedButton");
+    }
+
+    /// <summary>Runs this exe again with admin rights (one UAC prompt) to add the rule, then checks again.</summary>
+    private async void FixFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        if (_firewall is not { CanFix: true } result || _fixingFirewall || Environment.ProcessPath is not { } exe)
+            return;
+
+        _fixingFirewall = true;
+        FixFirewallButton.IsEnabled = false;
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, FirewallCheck.FixArguments(result.Protocol, result.Port))
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            });
+            if (process is not null)
+            {
+                await process.WaitForExitAsync();
+                Logging.Log.Info($"Firewall fix for {FirewallCheck.RuleName(result.Protocol, result.Port)} ended with exit code {process.ExitCode}.");
+                if (process.ExitCode != 0)
+                    ShowNotice("The firewall fix didn't work. Allow Edgehop in Windows Security, under Firewall & network protection, \"Allow an app through firewall\".");
+            }
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
+        {
+            Logging.Log.Info("Firewall fix cancelled at the Windows permission prompt.");
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Logging.Log.Warn("Couldn't start the firewall fix.", ex);
+            ShowNotice("Couldn't start the firewall fix. See the log for details.");
+        }
+        finally
+        {
+            _fixingFirewall = false;
+            FixFirewallButton.IsEnabled = true;
+        }
+
+        CheckFirewall(); // shows whether it worked
+    }
+
+    private const int ErrorCancelled = 1223; // ERROR_CANCELLED: the user said No at the UAC prompt
+
+    private void NetworkSettings_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:network") { UseShellExecute = true })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Logging.Log.Warn("Couldn't open the network settings.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Back in this window while the warning shows: look again. Making a network private (or allowing Edgehop in
+    /// Windows Security) changes no address, so no network change event says so.
+    /// </summary>
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (FirewallPanel.Visibility == Visibility.Visible && !_fixingFirewall)
+        {
+            _firewallDelay.Stop();
+            _firewallDelay.Start();
+        }
+    }
+
+    private void HideFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        _firewallHidden = _firewall;
+        FirewallPanel.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Shows a short message for 5 seconds. UI thread.</summary>
@@ -206,16 +332,17 @@ public partial class MainWindow : Window
         {
             DevicesHeading.Text = "Paired computers";
             DevicesEmptyText.Text = "No paired computers yet. Click \"Pair new device\", then connect from the other computer.";
-            rows = config.PairedDevices
-                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Select(d =>
+            // Numbered as Ctrl+Alt+Shift+1…8 counts them (AppConfig.NumberedClients).
+            rows = config.NumberedClients()
+                .Select((d, index) =>
                 {
+                    var number = index < AppConfig.MaxHotkeyNumber ? (index + 1).ToString(CultureInfo.InvariantCulture) : "";
                     if (connected.TryGetValue(d.DeviceId, out var peer))
-                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null);
+                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null, number);
                     if (_connections.IsBlocked(d.DeviceId))
-                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null);
+                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null, number);
                     return new DeviceRow(d.DeviceId, d.Name, d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}",
-                        Grey, "", false, true, null);
+                        Grey, "", false, true, null, number);
                 })
                 .ToList();
             LayoutSummaryText.Text = UI.LayoutWindow.Describe(config.Layout, config.DeviceId, NameOf);
@@ -330,6 +457,7 @@ public partial class MainWindow : Window
         {
             ServerRoleRadio.IsEnabled = ClientRoleRadio.IsEnabled = true;
             Render(_connections.Status);
+            CheckFirewall(); // the other role needs another port
         }
     }
 
@@ -385,6 +513,20 @@ public partial class MainWindow : Window
         var share = ShareClipboardCheck.IsChecked == true;
         _configuration.Update(c => c.ShareClipboard = share);
         Logging.Log.Info($"Clipboard sharing {(share ? "on" : "off")}.");
+    }
+
+    private void SwitchLabel_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var label = ShowSwitchLabelCheck.IsChecked == true;
+        var ring = HighlightCursorCheck.IsChecked == true;
+        _configuration.Update(c =>
+        {
+            c.ShowSwitchLabel = label;
+            c.HighlightCursor = ring;
+        });
     }
 
     private void Autostart_Changed(object sender, RoutedEventArgs e)
@@ -564,8 +706,12 @@ public sealed record AddressRow(string Text, string InterfaceName);
 
 /// <summary>A row in the device list. Public so WPF data binding can read it.</summary>
 public sealed record DeviceRow(
-    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address)
+    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address, string Number = "")
 {
+    public Visibility NumberVisibility => Number.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public string? NumberToolTip => Number.Length > 0 ? $"Ctrl+Alt+Shift+{Number} moves the mouse and keyboard here" : null;
+
     public Visibility ActionVisibility => ActionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility UnpairVisibility => CanUnpair ? Visibility.Visible : Visibility.Collapsed;
