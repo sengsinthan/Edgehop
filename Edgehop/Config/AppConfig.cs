@@ -41,6 +41,15 @@ public sealed class AppConfig
     /// </summary>
     public bool ShareClipboard { get; set; }
 
+    /// <summary>Ask GitHub once a day whether a newer version is out (the only internet traffic).</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
+    /// <summary>"Skip this version": the update version ("1.2.0") not to offer again.</summary>
+    public string? SkippedUpdateVersion { get; set; }
+
+    /// <summary>The version that ran last ("1.1.0"), to say "Edgehop was updated" once after an upgrade.</summary>
+    public string? LastRunVersion { get; set; }
+
     /// <summary>How long (ms) the cursor must push against a switch edge before control moves.</summary>
     public int SwitchDelayMs { get; set; } = DefaultSwitchDelayMs;
 

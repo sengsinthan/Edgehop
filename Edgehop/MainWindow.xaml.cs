@@ -9,6 +9,7 @@ using Edgehop.Input;
 using Edgehop.Network;
 using Edgehop.Screens;
 using Edgehop.Security;
+using Edgehop.Update;
 
 namespace Edgehop;
 
@@ -25,13 +26,14 @@ public partial class MainWindow : Window
     private readonly ConnectionManager _connections;
     private readonly InputCapture _capture;
     private readonly DeviceDiscovery _discovery;
+    private readonly Updater _updater;
     private readonly DispatcherTimer _clock;
     private bool _initializing;
     private ConnectionStatus _status;
     private DateTime _noticeUntilUtc;
 
     public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
-        DeviceDiscovery discovery)
+        DeviceDiscovery discovery, Updater updater)
     {
         _initializing = true;
         InitializeComponent();
@@ -40,6 +42,7 @@ public partial class MainWindow : Window
         _connections = connections;
         _capture = capture;
         _discovery = discovery;
+        _updater = updater;
         var config = configuration.Config;
 
         NameText.Text = config.DisplayName;
@@ -54,6 +57,10 @@ public partial class MainWindow : Window
 
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
         AutostartCheck.IsChecked = Autostart.IsEnabled();
+        CheckForUpdatesCheck.IsChecked = config.CheckForUpdates;
+        VersionText.Text = updater.CurrentVersion is { } version ? $"Version {version.ToString(3)}" : "Development build";
+        CheckNowButton.IsEnabled = updater.CurrentVersion is not null;
+        ShowUpdate(updater.Offered);
         RefreshAddresses();
 
         _status = connections.Status;
@@ -391,6 +398,143 @@ public partial class MainWindow : Window
         _initializing = true; // show what the registry really says, without re-entering
         AutostartCheck.IsChecked = Autostart.IsEnabled();
         _initializing = false;
+    }
+
+    /// <summary>Raised with a verified setup's path once the user confirms installing it.</summary>
+    public event Action<string>? InstallUpdateRequested;
+
+    /// <summary>Shows the update banner for a newer release, or hides it (null). UI thread.</summary>
+    public void ShowUpdate(ReleaseInfo? release)
+    {
+        if (_downloading is not null)
+            return; // keep the banner as it is while a download runs; it ends with its own result
+
+        _offered = release;
+        UpdatePanel.Visibility = release is null ? Visibility.Collapsed : Visibility.Visible;
+        if (release is null)
+            return;
+
+        var whyNot = _updater.WhyNotInstallable(release);
+        UpdateTitle.Text = $"Edgehop {release.DisplayVersion} is available";
+        UpdateDetailText.Text = whyNot is null
+            ? $"You have {_updater.CurrentVersion?.ToString(3)}. Install downloads and checks the update, then Edgehop restarts in the notification area. The download page has what's new."
+            : $"You have {_updater.CurrentVersion?.ToString(3)}. {whyNot} The download page has what's new and the setup: close Edgehop from its tray icon before you run it.";
+        InstallUpdateButton.Visibility = whyNot is null ? Visibility.Visible : Visibility.Collapsed;
+        OpenUpdatePageButton.Style = (Style)FindResource(whyNot is null ? "MaterialDesignOutlinedButton" : "MaterialDesignRaisedButton");
+        UpdateErrorText.Visibility = Visibility.Collapsed;
+    }
+
+    private ReleaseInfo? _offered;
+    private CancellationTokenSource? _downloading;
+
+    private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_offered is not { } release || _downloading is not null)
+            return;
+
+        using var cancel = _downloading = new CancellationTokenSource();
+        SetDownloading(true);
+        UpdateErrorText.Text = "";
+        UpdateErrorText.Visibility = Visibility.Collapsed;
+        var progress = new Progress<double>(p =>
+        {
+            UpdateProgress.Value = p;
+            UpdateProgressText.Text = string.Create(CultureInfo.CurrentCulture, $"Downloading… {p:P0}");
+        });
+
+        string? setup = null;
+        try
+        {
+            setup = await _updater.DownloadAsync(release, progress, cancel.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // cancelled: back to the offer
+        }
+        catch (UpdateCheckException ex)
+        {
+            UpdateErrorText.Text = ex.Message;
+        }
+        finally
+        {
+            _downloading = null;
+            SetDownloading(false);
+            ShowUpdate(_updater.Offered ?? release); // hides the error text; show it again if there is one
+            UpdateErrorText.Visibility = UpdateErrorText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (setup is null)
+            return;
+
+        var server = _configuration.Config.Role == DeviceRole.Server
+            ? "\n\nThe other computers lose the mouse and keyboard until Edgehop is back, usually in under a minute."
+            : "";
+        var answer = MessageBox.Show(this,
+            $"Install Edgehop {release.DisplayVersion} now? Edgehop closes, installs the update and starts again in the notification area.{server}",
+            "Install update", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+        if (answer == MessageBoxResult.Yes)
+            InstallUpdateRequested?.Invoke(setup);
+    }
+
+    private void CancelUpdate_Click(object sender, RoutedEventArgs e) => _downloading?.Cancel();
+
+    private void SetDownloading(bool downloading)
+    {
+        UpdateProgressPanel.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgress.Value = 0;
+        UpdateProgressText.Text = "Checking the update's signature…";
+        CancelUpdateButton.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        InstallUpdateButton.IsEnabled = SkipUpdateButton.IsEnabled = !downloading;
+    }
+
+    private void OpenUpdatePage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_offered is null)
+            return;
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_offered.Page.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Logging.Log.Warn("Couldn't open the download page.", ex);
+            ShowNotice($"Couldn't open the browser. The download page is {_offered.Page.AbsoluteUri}");
+        }
+    }
+
+    private void SkipUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_offered is not null)
+            _updater.Skip(_offered);
+    }
+
+    private void CheckForUpdates_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_initializing)
+            _updater.SetEnabled(CheckForUpdatesCheck.IsChecked == true);
+    }
+
+    private async void CheckNow_Click(object sender, RoutedEventArgs e)
+    {
+        CheckNowButton.IsEnabled = false;
+        CheckResultText.Visibility = Visibility.Visible;
+        CheckResultText.Text = "Checking…";
+        try
+        {
+            var release = await _updater.CheckNowAsync();
+            CheckResultText.Text = release is null
+                ? "Edgehop is up to date."
+                : $"Edgehop {release.DisplayVersion} is available. See the top of this window.";
+        }
+        catch (UpdateCheckException ex)
+        {
+            CheckResultText.Text = ex.Message;
+        }
+        finally
+        {
+            CheckNowButton.IsEnabled = true;
+        }
     }
 
     /// <summary>" · 1.2 ms, good", or "" until the first round trip.</summary>

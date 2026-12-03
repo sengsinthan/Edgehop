@@ -62,3 +62,5 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; A silent install is the app updating itself (Update\Updater.cs, App.InstallUpdate): start it again, in the tray.
+Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Flags: nowait skipifnotsilent

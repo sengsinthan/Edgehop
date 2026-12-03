@@ -78,6 +78,9 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// <summary>Server: a connected client reported its monitors (again, after a display change). Carries its device ID.</summary>
     public event Action<Guid>? ScreensReceived;
 
+    /// <summary>Client: the server runs a different protocol version, so connecting stopped (raised on a background thread).</summary>
+    public event Action? VersionMismatch;
+
     public ConnectionStatus Status
     {
         get
@@ -607,6 +610,8 @@ public sealed class ConnectionManager : IAsyncDisposable
                 if (peer.IsFatal)
                 {
                     SetState(ConnectionState.Disconnected, peer.CloseReason);
+                    if (peer.IsVersionMismatch)
+                        VersionMismatch?.Invoke();
                     return;
                 }
 
