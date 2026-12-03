@@ -12,7 +12,7 @@ Companion to [app-spec.md](app-spec.md). This document covers the pre-implementa
 
 **Explicitly deferred from the MVP:** 3+ computers, discovery, drag-and-drop layout editor (done in Phase 5), clipboard, tray, autostart, latency UI (done in Phase 6).
 
-**Explicitly out of scope:** IME/layout translation, file drag-and-drop between computers, secure desktop / lock screen / Ctrl+Alt+Del injection, internet (non-LAN) connections, IPv6 (MVP is IPv4 only).
+**Explicitly out of scope:** IME/layout translation, file drag-and-drop between computers, secure desktop / lock screen / Ctrl+Alt+Del injection, internet (non-LAN) connections, IPv6 (MVP is IPv4 only). The one planned internet connection is outgoing HTTPS to GitHub for update checks (Phases 7–8), which can be turned off; input sharing stays LAN only.
 
 **Non-functional targets:**
 
@@ -223,6 +223,10 @@ Edgehop/                             WPF app, net11.0-windows
   Logging/
     Log.cs
   UI/                                LayoutWindow (screen arrangement editor), TrayIcon, ClipboardSync
+  Update/                            planned (Phases 7–8)
+    UpdateChecker.cs                 pure: release JSON, versions, checksums, signature
+    Updater.cs                       schedule, HTTP, download, hand-over to setup
+    UpdateKey.cs                     public key for update signatures
 Edgehop.Tests/                       xUnit, net11.0-windows, references Edgehop
   ProtocolTests.cs
   ScreenManagerTests.cs
@@ -230,15 +234,18 @@ Edgehop.Tests/                       xUnit, net11.0-windows, references Edgehop
 installer/
   build.ps1                          publish + Inno Setup → dist\Edgehop-Setup-<version>.exe
   Edgehop.iss                        Inno Setup script
+  release.ps1                        planned (Phase 8): build + zip + SHA256SUMS.txt + signature
+  new-update-key.ps1                 planned (Phase 8): creates the update signing key pair once
 ```
 
 **Data locations**
 - Config: `%AppData%\Edgehop\config.json` (deviceId, displayName, role, port, paired devices `{id, name, certSha256, lastAddress, screenWidth, screenHeight}`, layout links `{from, edge, to}`, switch delay and corner size).
 - Certificate: `%AppData%\Edgehop\device.pfx`. Its random password is protected with DPAPI (`ProtectedData`, CurrentUser).
 - Logs: `%LocalAppData%\Edgehop\logs\yyyyMMdd.log`, 7 days kept.
+- Updates (planned, Phase 8): downloaded setup in `%LocalAppData%\Edgehop\updates\`, emptied before each download; the silent setup's log in the logs folder.
 - Former name: the app was called DeviceShare. On first start Edgehop moves `%AppData%\DeviceShare` and `%LocalAppData%\DeviceShare` to the new names (pairings survive) and replaces a `DeviceShare` Run value with its own. If the settings can't be moved (a file is open), that run uses the old folder and the next start tries again. It refuses to start while DeviceShare still runs (its single-instance mutex exists). The certificate password's DPAPI entropy stays `DeviceShare.device.pfx`, and the discovery magic stays `DSHR` (wire format); both are invisible to users.
 
-**Installer:** `installer\build.ps1` publishes a self-contained single-file win-x64 release (no .NET needed on the target; the WPF native DLLs sit next to the exe instead of unpacking to `%TEMP%`, and so do WPF's two C++/CLI assemblies, `DirectWriteForwarder.dll` and `System.Printing.dll`, which can't be loaded from inside the bundle: `Edgehop.csproj` excludes them from it) and compiles `installer\Edgehop.iss` with Inno Setup 6 into `dist\Edgehop-Setup-<version>.exe`. The version comes from `<Version>` in `Edgehop.csproj` (or `-Version`). It is a per-user install without admin rights, to `%LocalAppData%\Programs\Edgehop`, with a Start menu shortcut and an uninstaller in Settings > Apps. Setup and uninstall refuse to run while the app (or DeviceShare) runs, through `AppMutex`. Uninstall removes the `Edgehop` Run value and keeps `%AppData%\Edgehop`, so a reinstall keeps the pairings. Not handled: firewall rules (a per-user install can't add them, so Windows still prompts on the server's first run), code signing (unsigned setup files get a SmartScreen warning), automatic updates. About 53 MB to download and 180 MB installed, because the .NET runtime is included.
+**Installer:** `installer\build.ps1` publishes a self-contained single-file win-x64 release (no .NET needed on the target; the WPF native DLLs sit next to the exe instead of unpacking to `%TEMP%`, and so do WPF's two C++/CLI assemblies, `DirectWriteForwarder.dll` and `System.Printing.dll`, which can't be loaded from inside the bundle: `Edgehop.csproj` excludes them from it) and compiles `installer\Edgehop.iss` with Inno Setup 6 into `dist\Edgehop-Setup-<version>.exe`. The version comes from `<Version>` in `Edgehop.csproj` (or `-Version`). It is a per-user install without admin rights, to `%LocalAppData%\Programs\Edgehop`, with a Start menu shortcut and an uninstaller in Settings > Apps. Setup and uninstall refuse to run while the app (or DeviceShare) runs, through `AppMutex`. Uninstall removes the `Edgehop` Run value and keeps `%AppData%\Edgehop`, so a reinstall keeps the pairings. Not handled: firewall rules (a per-user install can't add them, so Windows still prompts on the server's first run), code signing (unsigned setup files get a SmartScreen warning), automatic updates (planned as Phases 7–8). About 53 MB to download and 180 MB installed, because the .NET runtime is included.
 
 **Dependencies:** the BCL plus one UI package, MaterialDesignThemes (MaterialDesignInXamlToolkit, MIT, which brings MaterialDesignColors and Microsoft.Xaml.Behaviors.Wpf). It gives the windows a Material Design 2 look: the theme is set in `App.xaml` (light, Material UI's default palette), with cards, Material buttons, text fields and icons, and Roboto embedded in the package. Nothing outside the UI uses it. xUnit for tests.
 
@@ -258,6 +265,9 @@ installer/
 | R8 | **Pairing-code collision** (a MITM grinding certificates to match 6 digits). | Low on a LAN | Accept for v1. Possible upgrade: a commitment-based code (as in Bluetooth numeric comparison). |
 | R9 | **Client-local mouse** moved while controlled leaves the server's virtual cursor out of sync. | Medium | The next server move snaps it back (absolute positioning). Documented. |
 | R10 | **Firewall** blocks incoming connections on the server. | High on first run | Document the prompt. Show the listening port and addresses in the UI. Clear error on the client. |
+| R11 | **Malicious update:** someone who can publish a release (or alter a download) gets code run on every PC. | Low | Phase 8 installs only a setup whose hash is in a `SHA256SUMS.txt` signed with an offline key whose public half is compiled in. Never downgrade. |
+| R12 | **Broken release spread by the updater:** a release that crashes on start can't update itself (as 1.0.0 would have). | Medium | Release checklist: pre-release first, install on a PC that never ran Edgehop, update one PC through the updater, then mark as latest. |
+| R13 | **Update interrupts a session:** restarting the server takes control from every client. | Medium | Never install without a click; the server's confirmation says so; the normal exit releases all input first. |
 
 ---
 
@@ -272,6 +282,8 @@ installer/
 | 4 | Edge switching | **MVP:** the right edge goes to the client and the left edge returns, with mapping, dwell, and corners. |
 | 5 | Device management | Discovery, 3+ computers, drag-and-drop layout, pair/unpair, remembered devices. |
 | 6 | Extras | Clipboard, disable hotkey, latency, autostart, tray, robust reconnect. |
+| 7 | Update check (planned) | A newer GitHub release is announced in the window and tray; skip and opt-out work. |
+| 8 | One-click update (planned) | A signed release installs silently and Edgehop restarts; unsigned or changed files are refused. |
 
 Each phase ends with: build passes, unit tests pass, the manual two-PC checklist passes, a summary of what was implemented and its limitations, then **wait for confirmation**.
 
@@ -411,6 +423,61 @@ Tasks:
 
 Checklist: clipboard copy both directions (only when enabled on both), the pause hotkey blocks switching, latency is shown, autostart after reboot, tray behaviour, sleep/resume either PC → reconnects with no stuck input.
 
+### Automatic updates (Phases 7–8): design
+
+Status: planned, not started. Phase 7 finds and announces new releases; Phase 8 installs them with one click. Phase 7 is useful on its own, and Phase 8 builds on it.
+
+**Why built in, not a framework.** Velopack/Squirrel would add a third-party dependency (ruled out in §5) and replace the Inno installer. ClickOnce doesn't suit a self-contained single-file app. The existing pieces already do most of the work: GitHub Releases host the files, and the setup installs per user, without admin rights, and can run silently. The updater uses only `HttpClient`, `System.Text.Json` and `System.Security.Cryptography`.
+
+**Source.** `GET https://api.github.com/repos/sengsinthan/Edgehop/releases/latest`. That endpoint already leaves out drafts and pre-releases, so a release can be tested as a pre-release before anyone is offered it. Headers: `Accept: application/vnd.github+json` and `User-Agent: Edgehop/<version>` (GitHub requires a User-Agent; it carries nothing about the device or user). Timeout 15 s, response capped at 1 MB. Fields used: `tag_name`, `html_url`, and `assets[]` (`name`, `size`, `browser_download_url`). The repository is a constant; the `EDGEHOP_UPDATE_REPO` environment variable (`owner/name`) overrides it for testing against a fork. That is safe because Phase 8 installs only files signed with the embedded key.
+
+**Version.** The tag must look like `v1.2.3`; anything else is ignored. The current version is the assembly's informational version without the `+commit` suffix. Only a strictly higher version is offered (`System.Version` comparison), so the updater never downgrades.
+
+**When.** First check 1 minute after start (startup stays fast, and an autostart at login has a network by then), then every 24 hours, plus a "Check for updates" button in Settings. Unattended checks fail quietly: a log line at Info, nothing shown. Only the button shows an error. 24 hours stays far below GitHub's 60 unauthenticated requests per hour per IP, even with many PCs behind one NAT address. `HttpClient` uses the system proxy. All of it runs on the thread pool with results posted to the UI dispatcher, and none of it touches the hook thread.
+
+**Config** (`config.json`): `CheckForUpdates` (default true; Settings explains that it contacts GitHub), `SkippedUpdateVersion` ("Skip this version"), `LastRunVersion` (to say "Updated to 1.2.0" once after any upgrade, automatic or manual).
+
+**Announcing (Phase 7).** A banner at the top of the main window: "Edgehop 1.2.0 is available · Release notes · Download · Skip this version". Release notes and Download open `html_url`. A tray balloon appears once per version per session, and the tray menu gets "Update to 1.2.0…". Never installed without a click: if the server restarts mid-session, every client loses the mouse and keyboard.
+
+**Installing (Phase 8).**
+1. **Files.** The release must have `Edgehop-Setup-<version>.exe`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`, the setup's version must equal the tag, and its size must be at most 200 MB. If anything is missing, the banner falls back to Download (Phase 7 behaviour).
+2. **Download** to `%LocalAppData%\Edgehop\updates\` (emptied before each download), with progress and Cancel in the banner. The byte count must equal the asset's `size`.
+3. **Verify.** `SHA256SUMS.txt.sig` is an ECDSA P-256 signature (SHA-256, IEEE P1363 format) of `SHA256SUMS.txt`, checked against the public key compiled into the app (`Update/UpdateKey.cs`, SubjectPublicKeyInfo in Base64). Then the setup's SHA-256 must match its line in the signed file, looked up by exact file name. A checksum file from the same release on its own only catches damaged downloads: whoever can publish a release can publish matching checksums. Note that `HttpClient` downloads get no Mark of the Web, so SmartScreen never checks them; this signature is the only check (Defender still scans the file). A failed check deletes the file, logs a warning and shows "The update couldn't be verified" with the Download link.
+4. **Confirm.** "Install and restart Edgehop". On the server the dialog adds "Connected computers lose the mouse and keyboard until Edgehop is back, usually under a minute."
+5. **Hand over.** The app runs its normal exit (as tray Exit: control returns to the server, clients release held input, connections close, and the single-instance mutex is released). As the very last step of `OnExit`, after the mutex is gone, it starts the setup with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="%LocalAppData%\Edgehop\logs\setup-<version>.log"`. The order matters: setup checks `AppMutex` when it starts, and in silent mode "app is running" means Cancel. If setup does cancel (another copy still running), nothing changes, the setup log says why, and the next start offers the update again.
+6. **Restart.** `Edgehop.iss` gets a second `[Run]` entry, `Parameters: "--tray"; Flags: nowait skipifnotsilent`, so a silent install starts the app again in the tray. The new version sees `LastRunVersion` differ and shows "Edgehop was updated to 1.2.0" in a balloon. If setup fails, Inno rolls the files back but the app isn't restarted until the next login (autostart) or a manual start. Accepted: it's rare and logged.
+
+**Signing key.** `installer\new-update-key.ps1` creates the key pair once: it prints the public key to paste into `UpdateKey.cs` and writes the private key, password-protected (encrypted PKCS#8), outside the repository. `.gitignore` gets `*.key` as a guard. `installer\release.ps1` automates what is done by hand today: runs `build.ps1`, zips the publish folder without `*.pdb` into `Edgehop-<version>-win-x64.zip`, writes `SHA256SUMS.txt` (lowercase hash, two spaces, file name, LF) and signs it into `SHA256SUMS.txt.sig`. Publishing stays a manual `gh release create`, as a pre-release first. If the private key is lost or leaked there is no revocation: ship a release with a new public key, which every user installs by hand once.
+
+**Mixed versions.** Each PC updates on its own, so versions differ for a while. Releases that keep the protocol version (most of them) work together. When a release bumps it, its notes say so. A client that gets `Reject(Version)` runs an update check at once: if an update exists it says "Update this computer to connect", otherwise "Update Edgehop on the server". No wire change is needed.
+
+**Release checklist** (an auto-updater spreads a broken release to everyone, and a crashed app can't update itself): publish as a pre-release, install the setup on a PC that has never run Edgehop and confirm the window opens, update one PC from the previous release through the updater, then mark it as the latest release.
+
+**Not planned:** delta updates, silent background installs, update channels beyond GitHub's pre-release flag, the server pushing updates to clients, and code signing (§9). A winget manifest (`winget upgrade Edgehop`) needs no code and can be added independently.
+
+### Phase 7: Update check and notification
+
+Tasks:
+- [ ] `Update/UpdateChecker.cs` (pure, static): parse the release JSON, parse and compare versions, pick the setup asset and checksum files by name.
+- [ ] `Update/Updater.cs`: `HttpClient` request, the 1-minute and 24-hour schedule, "Check now", the `EDGEHOP_UPDATE_REPO` override. Raises an event with the newer release, if any.
+- [ ] Config: `CheckForUpdates`, `SkippedUpdateVersion`, `LastRunVersion` (with the "Updated to" balloon).
+- [ ] UI: main-window banner (Release notes, Download, Skip this version), tray balloon and menu item, Settings toggle and "Check for updates" button, current version shown in Settings.
+- [ ] Unit tests: version parsing (tags, informational version with `+commit`) and comparison, release JSON (valid, missing fields, missing assets, malformed, oversized), skipped-version logic.
+
+Checklist (two PCs, a test repository through `EDGEHOP_UPDATE_REPO`): a pre-release isn't offered; a newer release appears in the banner and the tray within about a minute on both PCs; Skip hides it until a newer one; with checking off, the log shows no requests; offline, nothing is shown, and the button shows an error; an equal or older release isn't offered.
+
+### Phase 8: One-click install
+
+Tasks:
+- [ ] `UpdateChecker`: parse `SHA256SUMS.txt` (LF and CRLF, case-insensitive hash, exact file names, duplicate names rejected), verify the ECDSA signature, match the setup's hash.
+- [ ] `Updater`: download with progress and Cancel, size checks, verification, then the exit-and-hand-over sequence in `App.OnExit`.
+- [ ] `Update/UpdateKey.cs` with the public key; `installer\new-update-key.ps1`; `installer\release.ps1` (build, zip, sums, signature); `.gitignore` `*.key`.
+- [ ] `Edgehop.iss`: the `skipifnotsilent` `[Run]` entry that restarts the app with `--tray`.
+- [ ] Client: an update check on `Reject(Version)` and the matching message.
+- [ ] Unit tests: checksum parsing, signature verification with a test key pair (valid, changed sums, changed signature, other key, empty files), hash matching, the setup's command line.
+
+Checklist: install from the banner on the client while connected → the server shows it offline, it's back in the tray within a minute, reconnects, and Settings shows the new version; the same on the server → clients lose control and reconnect, with no stuck keys; a release with a wrong signature or changed checksums → refused, nothing runs, the file is deleted; a release without `.sig` → only Download is offered; a client on an older protocol against an updated server → "Update this computer to connect", and updating fixes it.
+
 ---
 
 ## 9. Not Planned (possible later)
@@ -420,4 +487,4 @@ Checklist: clipboard copy both directions (only when enabled on both), the pause
 - Commitment-based pairing code (R8).
 - IPv6.
 - Code signing, and an all-users install to Program Files (both needed for the `uiAccess` option, which allows control over elevated windows without running as admin).
-- Automatic updates.
+- Delta updates, silent background installs, and a winget manifest (see Phases 7–8 for the planned updater).

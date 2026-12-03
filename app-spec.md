@@ -127,6 +127,11 @@ Avoid unnecessary abstractions, excessive design patterns, and over-engineering.
 - System tray integration.
 - Robust reconnection after network interruptions (backoff, network-change handling).
 
+### Phases 7–8: Automatic Updates (planned)
+- Check GitHub Releases for a newer version (at start and daily, can be turned off) and announce it in the window and tray.
+- Install an update only after the user clicks, silently through the existing installer, then restart the app.
+- Install only updates whose files are signed with the project's own key; never downgrade.
+
 ## 5. User Interface
 
 Create a clean, modern desktop interface.
@@ -176,6 +181,7 @@ Use a minimal, professional design. Avoid unnecessary animations and complicated
 - Release all injected keys and buttons when a connection is lost.
 - Validate all received network messages (length limits, known message types, value ranges).
 - Do not expose the input-sharing service to the public internet by default (LAN only; reject non-private source addresses).
+- The only internet traffic is the optional update check and download (outgoing HTTPS to GitHub). It sends no device or user information.
 
 ## 8. Development Instructions
 
