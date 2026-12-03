@@ -12,7 +12,9 @@ namespace Edgehop.UI;
 /// <summary>
 /// Drag-and-drop screen arrangement (server only). Each computer is a rectangle scaled to its
 /// screen resolution; a dropped rectangle snaps against the nearest side of another. Rectangles that
-/// touch become layout links (<see cref="ScreenLayout.DeriveLinks"/>), saved on Save.
+/// touch become layout links (<see cref="ScreenLayout.DeriveLinks"/>), saved on Save. Only this
+/// computer and connected clients are shown; offline clients keep their saved links where their
+/// sides are still free (<see cref="ScreenLayout.KeepHidden"/>).
 /// </summary>
 public partial class LayoutWindow : Window
 {
@@ -25,13 +27,13 @@ public partial class LayoutWindow : Window
     private static readonly Brush SelfFill = Frozen("#E3F2FD");
     private static readonly Brush SelfBorder = Frozen("#1976D2");
     private static readonly Brush ConnectedBorder = Frozen("#2E7D32");
-    private static readonly Brush OfflineFill = Frozen("#F5F5F5");
-    private static readonly Brush OfflineBorder = Frozen("#9E9E9E");
     private static readonly Brush MutedText = Frozen("#99000000");
     private static readonly Brush ErrorText = Frozen("#D32F2F");
 
     private readonly ConfigurationManager _configuration;
     private readonly Guid _selfId;
+    private readonly List<LayoutLink> _saved;
+    private readonly HashSet<Guid> _shown = [];
     private readonly Dictionary<Guid, string> _names = [];
     private readonly Dictionary<Guid, LayoutTile> _tiles = []; // editor coordinates
     private readonly Dictionary<Guid, Border> _elements = [];
@@ -48,8 +50,9 @@ public partial class LayoutWindow : Window
         _configuration = configuration;
         var config = configuration.Config;
         _selfId = config.DeviceId;
+        _saved = [.. config.Layout];
 
-        // Screen sizes in pixels: this computer's, each client's as reported (or last seen).
+        // Screen sizes in pixels: this computer's and each connected client's as reported.
         var pixels = new Dictionary<Guid, (double Width, double Height)>();
         var status = new Dictionary<Guid, (string Text, Brush Fill, Brush Border)>();
 
@@ -58,14 +61,28 @@ public partial class LayoutWindow : Window
         _names[_selfId] = config.DisplayName;
         status[_selfId] = ("This computer", SelfFill, SelfBorder);
 
+        var hidden = 0;
         foreach (var device in config.PairedDevices)
         {
-            var screens = connections.GetClientScreens(device.DeviceId);
-            pixels[device.DeviceId] = screens is { Length: > 0 }
-                ? (ScreenManager.GetBounds(screens).Width, ScreenManager.GetBounds(screens).Height)
-                : device.ScreenWidth > 0 ? (device.ScreenWidth, device.ScreenHeight) : (1920, 1080);
-            _names[device.DeviceId] = connections.GetClientName(device.DeviceId) ?? device.Name;
-            status[device.DeviceId] = screens is not null ? ("Connected", Brushes.White, ConnectedBorder) : ("Offline", OfflineFill, OfflineBorder);
+            _names[device.DeviceId] = connections.GetClientName(device.DeviceId) ?? device.Name; // also names hidden ones in messages
+            if (connections.GetClientScreens(device.DeviceId) is not { Length: > 0 } screens)
+            {
+                hidden++;
+                continue;
+            }
+
+            var bounds = ScreenManager.GetBounds(screens);
+            pixels[device.DeviceId] = (bounds.Width, bounds.Height);
+            status[device.DeviceId] = ("Connected", Brushes.White, ConnectedBorder);
+        }
+
+        _shown.UnionWith(pixels.Keys);
+        if (hidden > 0)
+        {
+            HiddenText.Text = hidden == 1
+                ? "1 offline computer isn't shown. It keeps its place unless a screen here takes its side."
+                : $"{hidden} offline computers aren't shown. They keep their places unless a screen here takes their side.";
+            HiddenText.Visibility = Visibility.Visible;
         }
 
         var scale = LargestTileWidth / pixels.Values.Max(p => p.Width);
@@ -191,7 +208,7 @@ public partial class LayoutWindow : Window
 
     private void UpdateLinks()
     {
-        _links = ScreenLayout.DeriveLinks(_tiles.Values.ToList());
+        _links = ScreenLayout.KeepHidden(_saved, ScreenLayout.DeriveLinks(_tiles.Values.ToList()), _shown);
         var error = ScreenLayout.Validate(_links, NameForMessages);
         MessageText.Text = error ?? Describe(_links, _selfId, NameForMessages);
         MessageText.Foreground = error is null ? MutedText : ErrorText;

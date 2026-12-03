@@ -203,6 +203,45 @@ public sealed class ScreenLayoutTests
         Assert.Equal([new(A, ScreenEdge.Right, B), new(B, ScreenEdge.Left, A)], links);
     }
 
+    // ---- Editor showing connected computers only ----
+
+    [Fact]
+    public void KeepHidden_KeepsLinksOfHiddenComputers()
+    {
+        // C is offline: the editor shows A | B, unchanged.
+        var edited = new LayoutLink[] { new(A, ScreenEdge.Right, B), new(B, ScreenEdge.Left, A) };
+
+        var links = ScreenLayout.KeepHidden(AbC, edited, new HashSet<Guid> { A, B });
+
+        Assert.Equal(AbC.OrderBy(l => l.ToString()), links.OrderBy(l => l.ToString()));
+        Assert.Null(ScreenLayout.Validate(links, Name));
+    }
+
+    [Fact]
+    public void KeepHidden_DropsHiddenLinkWhoseSideIsNowTaken()
+    {
+        // C is offline below B; D (connected) is now placed below B in the editor.
+        var edited = new LayoutLink[]
+        {
+            new(A, ScreenEdge.Right, B), new(B, ScreenEdge.Left, A),
+            new(B, ScreenEdge.Bottom, D), new(D, ScreenEdge.Top, B),
+        };
+
+        var links = ScreenLayout.KeepHidden(AbC, edited, new HashSet<Guid> { A, B, D });
+
+        Assert.Equal(edited.OrderBy(l => l.ToString()), links.OrderBy(l => l.ToString()));
+        Assert.Null(ScreenLayout.Validate(links, Name));
+    }
+
+    [Fact]
+    public void KeepHidden_DropsLinksBetweenShownComputers()
+    {
+        // B moved away from A in the editor: the saved A | B link goes, C below B stays.
+        var links = ScreenLayout.KeepHidden(AbC, [], new HashSet<Guid> { A, B });
+
+        Assert.Equal([new(B, ScreenEdge.Bottom, C), new(C, ScreenEdge.Top, B)], links);
+    }
+
     // ---- Links → editor rectangles ----
 
     [Fact]
