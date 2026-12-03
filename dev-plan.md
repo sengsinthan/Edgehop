@@ -194,7 +194,7 @@ The server only answers with Hello once it has accepted the client, so the clien
 Edgehop.slnx
 Edgehop/                             WPF app, net11.0-windows
   App.xaml(.cs)                      startup, single-instance, global exception log
-  MainWindow.xaml(.cs)               dashboard
+  MainWindow.xaml(.cs)               one scrolling page: banners, status, screens, computers, add a computer, shortcuts, then the Settings section; snackbar for notices
   app.manifest                       PerMonitorV2, asInvoker
   Assets/
     Edgehop.ico                      app icon (exe, windows, shortcuts, setup): the tray picture in primary blue

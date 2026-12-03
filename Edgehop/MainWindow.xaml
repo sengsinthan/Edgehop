@@ -3,21 +3,28 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         Style="{StaticResource MaterialDesignWindow}"
-        Title="Edgehop" Width="700" Height="680" MinWidth="540" MinHeight="440"
+        Title="Edgehop" Width="760" Height="720" MinWidth="560" MinHeight="440"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <Style x:Key="Card" TargetType="materialDesign:Card">
             <Setter Property="Padding" Value="20,16" />
             <Setter Property="Margin" Value="0,0,0,16" />
-            <Setter Property="materialDesign:ElevationAssist.Elevation" Value="Dp2" />
+            <Setter Property="materialDesign:ElevationAssist.Elevation" Value="Dp1" />
         </Style>
-        <Style x:Key="CardHeader" TargetType="StackPanel">
-            <Setter Property="Orientation" Value="Horizontal" />
+        <!-- Banners: outlined, coloured border, at the top of the page. -->
+        <Style x:Key="Banner" TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
+            <Setter Property="Padding" Value="16,12" />
+            <Setter Property="Margin" Value="0,0,0,16" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="Visibility" Value="Collapsed" />
+        </Style>
+        <Style x:Key="CardHeader" TargetType="DockPanel">
             <Setter Property="Margin" Value="0,0,0,12" />
+            <Setter Property="LastChildFill" Value="True" />
         </Style>
         <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource Muted}">
             <Setter Property="TextWrapping" Value="NoWrap" />
-            <Setter Property="Margin" Value="0,0,16,8" />
+            <Setter Property="Margin" Value="0,0,24,8" />
         </Style>
         <!-- Selectable read-only values: no field decoration. -->
         <Style x:Key="Value" TargetType="TextBox" BasedOn="{StaticResource MaterialDesignTextBox}">
@@ -29,151 +36,269 @@
             <Setter Property="VerticalAlignment" Value="Top" />
             <Setter Property="materialDesign:TextFieldAssist.DecorationVisibility" Value="Collapsed" />
         </Style>
-        <Style x:Key="Shortcut" TargetType="Run">
+        <!-- A settings row: title and explanation on the left, the switch on the right. -->
+        <Style x:Key="SettingRow" TargetType="DockPanel">
+            <Setter Property="Margin" Value="0,10" />
+        </Style>
+        <Style x:Key="SettingTitle" TargetType="TextBlock" BasedOn="{StaticResource MaterialDesignBody1TextBlock}">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="SettingSwitch" TargetType="ToggleButton" BasedOn="{StaticResource MaterialDesignSwitchToggleButton}">
+            <Setter Property="DockPanel.Dock" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="24,2,0,0" />
+        </Style>
+        <Style x:Key="Divider" TargetType="Border">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Background" Value="{DynamicResource MaterialDesign.Brush.Card.Border}" />
+        </Style>
+        <!-- A keyboard key. -->
+        <Style x:Key="KeyCap" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource MaterialDesign.Brush.Chip.Background}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MaterialDesign.Brush.Card.Border}" />
+            <Setter Property="BorderThickness" Value="1,1,1,2" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="Margin" Value="0,3,6,3" />
+            <Setter Property="MinWidth" Value="30" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="KeyText" TargetType="TextBlock">
             <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Foreground" Value="{DynamicResource MaterialDesign.Brush.Foreground}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="Page" TargetType="StackPanel">
+            <Setter Property="Margin" Value="24,20,24,24" />
+            <Setter Property="MaxWidth" Value="760" />
+        </Style>
+        <!-- A heading over a group of cards. -->
+        <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource MaterialDesignSubtitle1TextBlock}">
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource MaterialDesign.Brush.ForegroundLight}" />
+            <Setter Property="Margin" Value="4,12,0,10" />
         </Style>
         <SolidColorBrush x:Key="WarningText" Color="#E65100" />
     </Window.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="20,20,20,4">
+    <Grid Background="{DynamicResource MaterialDesign.Brush.Background}">
+        <ScrollViewer Style="{StaticResource OverlayScrollViewer}">
+            <StackPanel Style="{StaticResource Page}">
 
-            <!-- Update (shown only while a newer version is offered) -->
-            <materialDesign:Card x:Name="UpdatePanel" Visibility="Collapsed" BorderThickness="2"
-                                 BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
-                <materialDesign:Card.Style>
-                    <Style TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
-                        <Setter Property="Padding" Value="20,16" />
-                        <Setter Property="Margin" Value="0,0,0,16" />
-                    </Style>
-                </materialDesign:Card.Style>
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="Update" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock x:Name="UpdateTitle" Style="{StaticResource Heading}" />
-                    </StackPanel>
-                    <TextBlock x:Name="UpdateDetailText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
-                    <StackPanel x:Name="UpdateProgressPanel" Margin="0,0,0,12" Visibility="Collapsed">
-                        <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="1" Height="6" Margin="0,0,0,6" />
-                        <TextBlock x:Name="UpdateProgressText" Style="{StaticResource Caption}" />
-                    </StackPanel>
-                    <TextBlock x:Name="UpdateErrorText" Style="{StaticResource Muted}" Foreground="{StaticResource WarningText}"
-                               Margin="0,0,0,12" Visibility="Collapsed" />
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="InstallUpdateButton" Content="Install update" Click="InstallUpdate_Click" Margin="0,0,8,0" />
-                        <Button x:Name="CancelUpdateButton" Content="Cancel" Style="{StaticResource MaterialDesignOutlinedButton}"
-                                Click="CancelUpdate_Click" Margin="0,0,8,0" Visibility="Collapsed" />
-                        <Button x:Name="OpenUpdatePageButton" Content="Open download page" Click="OpenUpdatePage_Click" Margin="0,0,8,0" />
-                        <Button x:Name="SkipUpdateButton" Content="Skip this version" Style="{StaticResource MaterialDesignFlatButton}" Click="SkipUpdate_Click" />
-                    </StackPanel>
-                </StackPanel>
-            </materialDesign:Card>
+                <!-- Banners: update, firewall, pairing (shown only when they need attention) -->
 
-            <!-- Firewall (shown only while Windows Firewall keeps Edgehop's port closed) -->
-            <materialDesign:Card x:Name="FirewallPanel" Visibility="Collapsed" BorderThickness="2" BorderBrush="{StaticResource WarningText}">
-                <materialDesign:Card.Style>
-                    <Style TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
-                        <Setter Property="Padding" Value="20,16" />
-                        <Setter Property="Margin" Value="0,0,0,16" />
-                    </Style>
-                </materialDesign:Card.Style>
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,12">
-                        <materialDesign:PackIcon Kind="ShieldAlertOutline" Style="{StaticResource HeadingIcon}" Foreground="{StaticResource WarningText}" />
-                        <TextBlock x:Name="FirewallTitle" Style="{StaticResource Heading}" TextWrapping="Wrap" />
+                <materialDesign:Card x:Name="UpdatePanel" Style="{StaticResource Banner}" BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
+                    <DockPanel>
+                        <materialDesign:PackIcon Kind="Update" Style="{StaticResource HeadingIcon}" VerticalAlignment="Top" Margin="0,2,14,0" />
+                        <StackPanel>
+                            <TextBlock x:Name="UpdateTitle" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" TextWrapping="Wrap" />
+                            <TextBlock x:Name="UpdateDetailText" Style="{StaticResource Muted}" Margin="0,2,0,10" />
+                            <StackPanel x:Name="UpdateProgressPanel" Margin="0,0,0,10" Visibility="Collapsed">
+                                <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="1" Height="6" Margin="0,0,0,6" />
+                                <TextBlock x:Name="UpdateProgressText" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                            <TextBlock x:Name="UpdateErrorText" Style="{StaticResource Muted}" Foreground="{StaticResource WarningText}"
+                                       Margin="0,0,0,10" Visibility="Collapsed" />
+                            <WrapPanel>
+                                <Button x:Name="InstallUpdateButton" Content="Install update" Click="InstallUpdate_Click" Margin="0,0,8,0" />
+                                <Button x:Name="CancelUpdateButton" Content="Cancel" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                        Click="CancelUpdate_Click" Margin="0,0,8,0" Visibility="Collapsed" />
+                                <Button x:Name="OpenUpdatePageButton" Content="What's new" Click="OpenUpdatePage_Click" Margin="0,0,8,0"
+                                        ToolTip="Open the download page" />
+                                <Button x:Name="SkipUpdateButton" Content="Skip this version" Style="{StaticResource MaterialDesignFlatButton}" Click="SkipUpdate_Click" />
+                            </WrapPanel>
+                        </StackPanel>
                     </DockPanel>
-                    <TextBlock x:Name="FirewallDetailText" Style="{StaticResource Muted}" Margin="0,0,0,12" />
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="FixFirewallButton" Content="Fix" Click="FixFirewall_Click" Margin="0,0,8,0" />
-                        <Button x:Name="NetworkSettingsButton" Content="Open network settings" Style="{StaticResource MaterialDesignOutlinedButton}"
-                                Click="NetworkSettings_Click" Margin="0,0,8,0" />
-                        <Button Content="Hide" Style="{StaticResource MaterialDesignFlatButton}" Click="HideFirewall_Click"
-                                ToolTip="Hide this warning until something changes" />
+                </materialDesign:Card>
+
+                <materialDesign:Card x:Name="FirewallPanel" Style="{StaticResource Banner}" BorderBrush="{StaticResource WarningText}">
+                    <DockPanel>
+                        <materialDesign:PackIcon Kind="ShieldAlertOutline" Style="{StaticResource HeadingIcon}" Foreground="{StaticResource WarningText}"
+                                                 VerticalAlignment="Top" Margin="0,2,14,0" />
+                        <StackPanel>
+                            <TextBlock x:Name="FirewallTitle" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" TextWrapping="Wrap" />
+                            <TextBlock x:Name="FirewallDetailText" Style="{StaticResource Muted}" Margin="0,2,0,10" />
+                            <WrapPanel>
+                                <Button x:Name="FixFirewallButton" Content="Fix" Click="FixFirewall_Click" Margin="0,0,8,0" />
+                                <Button x:Name="NetworkSettingsButton" Content="Open network settings" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                        Click="NetworkSettings_Click" Margin="0,0,8,0" />
+                                <Button Content="Hide" Style="{StaticResource MaterialDesignFlatButton}" Click="HideFirewall_Click"
+                                        ToolTip="Hide this warning until something changes" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </DockPanel>
+                </materialDesign:Card>
+
+                <materialDesign:Card x:Name="PairingPanel" Style="{StaticResource Banner}" BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
+                    <DockPanel>
+                        <materialDesign:PackIcon Kind="LinkVariant" Style="{StaticResource HeadingIcon}" VerticalAlignment="Top" Margin="0,2,14,0" />
+                        <StackPanel>
+                            <TextBlock x:Name="PairingTitle" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" />
+                            <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0"
+                                       Text="Check that both computers show the same code, then confirm on both. If the codes differ, cancel." />
+                            <TextBlock x:Name="PairingCodeText" FontFamily="Consolas" FontSize="36" FontWeight="SemiBold" Margin="0,8"
+                                       Foreground="{DynamicResource MaterialDesign.Brush.Primary}" />
+                            <WrapPanel>
+                                <Button x:Name="ConfirmPairingButton" Content="Codes match" Click="ConfirmPairing_Click" Margin="0,0,8,0" />
+                                <Button Content="Cancel" Style="{StaticResource MaterialDesignOutlinedButton}" Click="CancelPairing_Click" Margin="0,0,12,0" />
+                                <TextBlock x:Name="PairingWaitingText" Style="{StaticResource Muted}" VerticalAlignment="Center"
+                                           Text="Waiting for the other computer to confirm…" Visibility="Collapsed" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </DockPanel>
+                </materialDesign:Card>
+
+                <!-- Status -->
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource MaterialDesignOverlineTextBlock}" Text="Status"
+                                   Foreground="{DynamicResource MaterialDesign.Brush.ForegroundLight}" Margin="0,0,0,6" />
+                        <DockPanel>
+                            <Ellipse x:Name="StatusDot" Width="12" Height="12" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StatusText" Style="{StaticResource MaterialDesignHeadline6TextBlock}" TextWrapping="Wrap" />
+                        </DockPanel>
+                        <TextBlock x:Name="StatusDetailText" Style="{StaticResource Muted}" Margin="24,4,0,0" />
+
+                        <DockPanel Margin="0,12,0,0" Visibility="{Binding Visibility, ElementName=RemoteModeText}">
+                            <materialDesign:PackIcon Kind="CursorDefaultOutline" Width="18" Height="18" Margin="0,1,8,0"
+                                                     Foreground="{DynamicResource MaterialDesign.Brush.Primary}" />
+                            <TextBlock x:Name="RemoteModeText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Visibility="Collapsed" />
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0" Visibility="{Binding Visibility, ElementName=PausedText}">
+                            <materialDesign:PackIcon Kind="PauseCircleOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{StaticResource WarningText}" />
+                            <TextBlock x:Name="PausedText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap"
+                                       Foreground="{StaticResource WarningText}" Visibility="Collapsed"
+                                       Text="Switching is paused: the mouse and keyboard stay on this computer." />
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0" Visibility="{Binding Visibility, ElementName=GuardText}">
+                            <materialDesign:PackIcon Kind="GamepadVariantOutline" Width="18" Height="18" Margin="0,1,8,0" Foreground="{StaticResource WarningText}" />
+                            <TextBlock x:Name="GuardText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap"
+                                       Foreground="{StaticResource WarningText}" Visibility="Collapsed" />
+                        </DockPanel>
                     </StackPanel>
-                </StackPanel>
-            </materialDesign:Card>
+                </materialDesign:Card>
 
-            <!-- Pairing (shown only while pairing) -->
-            <materialDesign:Card x:Name="PairingPanel" Visibility="Collapsed" BorderThickness="2"
-                                 BorderBrush="{DynamicResource MaterialDesign.Brush.Primary}">
-                <materialDesign:Card.Style>
-                    <Style TargetType="materialDesign:Card" BasedOn="{StaticResource MaterialDesignOutlinedCard}">
-                        <Setter Property="Padding" Value="20,16" />
-                        <Setter Property="Margin" Value="0,0,0,16" />
-                    </Style>
-                </materialDesign:Card.Style>
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="LinkVariant" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock x:Name="PairingTitle" Style="{StaticResource Heading}" />
+                <!-- Client: connect to a server -->
+                <materialDesign:Card x:Name="ClientPanel" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="LanConnect" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Connect to a server" />
+                        </DockPanel>
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
+                                   Text="Enter the server's address, or pick a server found on this network in the list below." />
+                        <DockPanel>
+                            <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                    Click="Disconnect_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="Connect" Click="Connect_Click" Margin="12,0,0,0" IsDefault="True"
+                                    VerticalAlignment="Center" />
+                            <TextBox x:Name="ServerAddressBox" Style="{StaticResource MaterialDesignOutlinedTextBox}"
+                                     materialDesign:HintAssist.Hint="Server address (IP, or IP:port)" />
+                        </DockPanel>
                     </StackPanel>
-                    <TextBlock Style="{StaticResource Muted}"
-                               Text="Check that both computers show the same code, then confirm on both. If the codes differ, cancel." />
-                    <TextBlock x:Name="PairingCodeText" FontFamily="Consolas" FontSize="40" FontWeight="SemiBold" Margin="0,12"
-                               Foreground="{DynamicResource MaterialDesign.Brush.Primary}" />
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="ConfirmPairingButton" Content="Codes match" Click="ConfirmPairing_Click" Margin="0,0,8,0" />
-                        <Button Content="Cancel" Style="{StaticResource MaterialDesignOutlinedButton}" Click="CancelPairing_Click" Margin="0,0,12,0" />
-                        <TextBlock x:Name="PairingWaitingText" Style="{StaticResource Muted}" VerticalAlignment="Center"
-                                   Text="Waiting for the other computer to confirm…" Visibility="Collapsed" />
+                </materialDesign:Card>
+
+                <!-- Server: screens and switching -->
+                <materialDesign:Card x:Name="ServerPanel" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="MonitorMultiple" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Screens" />
+                        </DockPanel>
+                        <TextBlock x:Name="LayoutSummaryText" Style="{StaticResource MaterialDesignBody1TextBlock}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,14" />
+                        <WrapPanel>
+                            <Button Content="Arrange screens…" Click="ArrangeScreens_Click" Margin="0,0,8,0" />
+                            <Button x:Name="PauseButton" Content="Pause switching" Style="{StaticResource MaterialDesignOutlinedButton}" Click="PauseButton_Click" />
+                        </WrapPanel>
                     </StackPanel>
-                </StackPanel>
-            </materialDesign:Card>
+                </materialDesign:Card>
 
-            <!-- This computer -->
-            <materialDesign:Card Style="{StaticResource Card}">
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="Monitor" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock Style="{StaticResource Heading}" Text="This computer" />
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="LaptopAccount" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock x:Name="DevicesHeading" Style="{StaticResource Heading}" Text="Devices" />
+                        </DockPanel>
+                        <TextBlock x:Name="DevicesEmptyText" Style="{StaticResource Muted}" />
+                        <ItemsControl x:Name="DeviceList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <Border x:Name="Separator" Style="{StaticResource Divider}" />
+                                        <Grid Margin="0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <!-- Hotkey number, with the status dot on its corner -->
+                                            <Grid Width="36" Height="36" Margin="0,0,14,0" VerticalAlignment="Center">
+                                                <Ellipse Fill="{DynamicResource MaterialDesign.Brush.Chip.Background}" />
+                                                <TextBlock Text="{Binding Number}" Visibility="{Binding NumberVisibility}" ToolTip="{Binding NumberToolTip}"
+                                                           Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium"
+                                                           Foreground="{DynamicResource MaterialDesign.Brush.Primary}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <materialDesign:PackIcon Kind="Monitor" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                         Foreground="{DynamicResource MaterialDesign.Brush.ForegroundLight}"
+                                                                         Visibility="{Binding NoNumberVisibility}" />
+                                                <Ellipse Width="12" Height="12" Fill="{Binding StatusBrush}" Stroke="{DynamicResource MaterialDesign.Brush.Card.Background}"
+                                                         StrokeThickness="2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-2,-2" />
+                                            </Grid>
+
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" />
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                <Button Style="{StaticResource MaterialDesignIconButton}" Visibility="{Binding WakeVisibility}" Click="Wake_Click"
+                                                        ToolTip="Wake up: send a Wake-on-LAN signal to start this computer" AutomationProperties.Name="Wake up">
+                                                    <materialDesign:PackIcon Kind="Power" />
+                                                </Button>
+                                                <Button Style="{StaticResource MaterialDesignIconButton}" Visibility="{Binding SpeedVisibility}" Click="Speed_Click"
+                                                        ToolTip="Pointer and scroll speed on this computer" AutomationProperties.Name="Speed">
+                                                    <materialDesign:PackIcon Kind="SpeedometerMedium" />
+                                                </Button>
+                                                <Button Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                                        Visibility="{Binding ActionVisibility}" Click="DeviceAction_Click" Margin="8,0,4,0" />
+                                                <Button Style="{StaticResource MaterialDesignIconButton}" Visibility="{Binding UnpairVisibility}" Click="Unpair_Click"
+                                                        ToolTip="Unpair: forget this computer" AutomationProperties.Name="Unpair">
+                                                    <materialDesign:PackIcon Kind="LinkVariantOff" />
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                    <DataTemplate.Triggers>
+                                        <!-- No line above the first row -->
+                                        <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                            <Setter TargetName="Separator" Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
+                </materialDesign:Card>
 
-                        <TextBlock Grid.Row="0" Style="{StaticResource Label}" Text="Name" />
-                        <TextBox Grid.Row="0" Grid.Column="1" Style="{StaticResource Value}" x:Name="NameText" />
-
-                        <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Device ID" />
-                        <TextBox Grid.Row="1" Grid.Column="1" Style="{StaticResource Value}" x:Name="DeviceIdText" />
-
-                        <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="Fingerprint" />
-                        <TextBox Grid.Row="2" Grid.Column="1" Style="{StaticResource Value}" x:Name="FingerprintText" />
-                    </Grid>
-
-                    <TextBlock Style="{StaticResource Label}" Text="Role" Margin="0,8,0,8" />
-                    <RadioButton x:Name="ServerRoleRadio" GroupName="Role" Margin="0,0,0,8" Checked="Role_Checked"
-                                 Content="Share this computer's mouse and keyboard (server)" />
-                    <RadioButton x:Name="ClientRoleRadio" GroupName="Role" Checked="Role_Checked"
-                                 Content="Be controlled by another computer (client)" />
-                </StackPanel>
-            </materialDesign:Card>
-
-            <!-- Connection -->
-            <materialDesign:Card Style="{StaticResource Card}">
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="LanConnect" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock Style="{StaticResource Heading}" Text="Connection" />
-                    </StackPanel>
-
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="StatusDot" Width="10" Height="10" Margin="0,0,10,0" VerticalAlignment="Center" />
-                        <TextBlock x:Name="StatusText" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" />
-                    </StackPanel>
-                    <TextBlock x:Name="StatusDetailText" Style="{StaticResource Muted}" Margin="20,4,0,0" />
-
-                    <StackPanel x:Name="ServerPanel" Margin="0,16,0,0">
-                        <TextBlock x:Name="ListeningText" Style="{StaticResource Muted}" Margin="0,0,0,6" />
-                        <ItemsControl x:Name="AddressList" Grid.IsSharedSizeScope="True" Margin="0,0,0,4">
+                <!-- Server: add a computer -->
+                <materialDesign:Card x:Name="AddComputerPanel" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="PlusCircleOutline" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Add a computer" />
+                        </DockPanel>
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,12"
+                                   Text="Install Edgehop on the other computer and set it as client. Click Pair new device here, then connect from there with one of these addresses." />
+                        <WrapPanel Margin="0,0,0,16">
+                            <Button x:Name="PairButton" Content="Pair new device" Click="PairButton_Click" Margin="0,0,12,0" />
+                            <TextBlock x:Name="PairingWindowText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        </WrapPanel>
+                        <TextBlock x:Name="ListeningText" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                        <ItemsControl x:Name="AddressList" Grid.IsSharedSizeScope="True">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Grid Margin="0,0,0,2">
@@ -184,154 +309,201 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding Text}" FontFamily="Consolas" FontSize="14" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding InterfaceName}" Style="{StaticResource Muted}"
-                                                   Margin="12,0,8,0" VerticalAlignment="Center" />
+                                                   Margin="16,0,8,0" VerticalAlignment="Center" />
                                         <Button Grid.Column="2" Content="Copy" Style="{StaticResource MaterialDesignFlatButton}" MinWidth="72"
                                                 ToolTip="Copy to clipboard" Click="CopyAddress_Click" />
                                     </Grid>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,12"
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"
                                    Text="Use the address on the same network as the other computer (usually the first one)." />
-                        <StackPanel Orientation="Horizontal">
-                            <Button x:Name="PairButton" Content="Pair new device" Click="PairButton_Click" Margin="0,0,12,0" />
-                            <TextBlock x:Name="PairingWindowText" Style="{StaticResource Muted}" VerticalAlignment="Center" />
-                        </StackPanel>
-
-                        <!-- Switching: screen edge, plus hotkeys -->
-                        <Border Background="{DynamicResource MaterialDesign.Brush.Background}" CornerRadius="4" Padding="16,12" Margin="0,16,0,0">
-                            <StackPanel>
-                                <TextBlock x:Name="RemoteModeText" Style="{StaticResource MaterialDesignSubtitle2TextBlock}" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Margin="0,0,0,8" Visibility="Collapsed" />
-                                <TextBlock x:Name="PausedText" Style="{StaticResource MaterialDesignSubtitle2TextBlock}" TextWrapping="Wrap"
-                                           Foreground="{StaticResource WarningText}" Margin="0,0,0,8" Visibility="Collapsed"
-                                           Text="Switching is paused: the mouse and keyboard stay on this computer." />
-                                <TextBlock x:Name="GuardText" Style="{StaticResource MaterialDesignSubtitle2TextBlock}" TextWrapping="Wrap"
-                                           Foreground="{StaticResource WarningText}" Margin="0,0,0,8" Visibility="Collapsed" />
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                    <Button Content="Arrange screens…" Style="{StaticResource MaterialDesignOutlinedButton}" Click="ArrangeScreens_Click" Margin="0,0,8,0" />
-                                    <Button x:Name="PauseButton" Content="Pause switching" Style="{StaticResource MaterialDesignOutlinedButton}" Click="PauseButton_Click" />
-                                </StackPanel>
-                                <TextBlock x:Name="LayoutSummaryText" Style="{StaticResource MaterialDesignBody2TextBlock}" TextWrapping="Wrap" Margin="0,0,0,6" />
-                                <TextBlock x:Name="EdgeHintText" Style="{StaticResource Muted}" Margin="0,0,0,10" />
-                                <TextBlock Style="{StaticResource Muted}" LineHeight="22">
-                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+→" /><Run Text="  move the mouse and keyboard to the next computer" /><LineBreak />
-                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+1…8" /><Run Text="  move them to that computer (its number is in Paired computers)" /><LineBreak />
-                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+←" /><Run Text="  bring it back here" /><LineBreak />
-                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+S" /><Run Text="  pause or resume switching" /><LineBreak />
-                                    <Run Style="{StaticResource Shortcut}" Text="Ctrl+Alt+Shift+Esc" /><Run Text="  emergency: always returns control here" />
-                                </TextBlock>
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
+                </materialDesign:Card>
 
-                    <StackPanel x:Name="ClientPanel" Margin="0,16,0,0">
-                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,10"
-                                   Text="Enter the server's address, or pick one of the servers found on this network below." />
-                        <DockPanel>
-                            <Button x:Name="DisconnectButton" DockPanel.Dock="Right" Content="Disconnect" Style="{StaticResource MaterialDesignOutlinedButton}"
-                                    Click="Disconnect_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
-                            <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="Connect" Click="Connect_Click" Margin="12,0,0,0" IsDefault="True"
-                                    VerticalAlignment="Center" />
-                            <TextBox x:Name="ServerAddressBox" Style="{StaticResource MaterialDesignOutlinedTextBox}"
-                                     materialDesign:HintAssist.Hint="Server address (IP, or IP:port)" />
+                <!-- Server: keyboard shortcuts -->
+                <materialDesign:Card x:Name="ShortcutsPanel" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="KeyboardOutline" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Keyboard shortcuts" />
+                        </DockPanel>
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBlock Style="{StaticResource Muted}" Text="Hold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <Border Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="Ctrl" /></Border>
+                            <Border Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="Alt" /></Border>
+                            <Border Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="Shift" /></Border>
+                            <TextBlock Style="{StaticResource Muted}" Text="and press:" VerticalAlignment="Center" Margin="2,0,0,0" />
+                        </WrapPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Border Grid.Row="0" Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="→" /></Border>
+                            <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource MaterialDesignBody2TextBlock}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Text="Move the mouse and keyboard to the next computer" TextWrapping="Wrap" />
+                            <Border Grid.Row="1" Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="1 … 8" /></Border>
+                            <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource MaterialDesignBody2TextBlock}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Text="Move them to that computer (its number is in the list of computers)" TextWrapping="Wrap" />
+                            <Border Grid.Row="2" Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="←" /></Border>
+                            <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource MaterialDesignBody2TextBlock}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Text="Bring them back here" TextWrapping="Wrap" />
+                            <Border Grid.Row="3" Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="S" /></Border>
+                            <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource MaterialDesignBody2TextBlock}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Text="Pause or resume switching" TextWrapping="Wrap" />
+                            <Border Grid.Row="4" Style="{StaticResource KeyCap}"><TextBlock Style="{StaticResource KeyText}" Text="Esc" /></Border>
+                            <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource MaterialDesignBody2TextBlock}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Text="Emergency: always returns control here" TextWrapping="Wrap" />
+                        </Grid>
+                    </StackPanel>
+                </materialDesign:Card>
+
+                <!-- Settings -->
+                <TextBlock Style="{StaticResource SectionTitle}" Text="Settings" />
+                <!-- This computer and its role -->
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="Monitor" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="This computer" />
+                        </DockPanel>
+                        <TextBlock Style="{StaticResource SettingTitle}" Text="Role" Margin="0,0,0,8" />
+                        <RadioButton x:Name="ServerRoleRadio" GroupName="Role" Margin="0,0,0,8" Checked="Role_Checked"
+                                     Content="Server: share this computer's mouse and keyboard" />
+                        <RadioButton x:Name="ClientRoleRadio" GroupName="Role" Checked="Role_Checked"
+                                     Content="Client: be controlled by another computer" />
+                        <Border Style="{StaticResource Divider}" Margin="0,16" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Style="{StaticResource Label}" Text="Name" />
+                            <TextBox Grid.Row="0" Grid.Column="1" Style="{StaticResource Value}" x:Name="NameText" />
+                            <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Device ID" />
+                            <TextBox Grid.Row="1" Grid.Column="1" Style="{StaticResource Value}" x:Name="DeviceIdText" />
+                            <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="Fingerprint" />
+                            <TextBox Grid.Row="2" Grid.Column="1" Style="{StaticResource Value}" x:Name="FingerprintText" />
+                        </Grid>
+                    </StackPanel>
+                </materialDesign:Card>
+
+                <!-- Switching -->
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="SwapHorizontal" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Switching" />
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="ShowSwitchLabelCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Show the computer's name"
+                                          Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Show the computer's name when the mouse and keyboard arrive" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="Shown for about a second where the cursor appears. It never takes the keyboard or clicks away." />
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="HighlightCursorCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Highlight the cursor"
+                                          Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
+                            <TextBlock Style="{StaticResource SettingTitle}" Text="Highlight the cursor when they arrive" />
+                        </DockPanel>
+
+                        <!-- Server: games and full-screen programs -->
+                        <StackPanel x:Name="GuardSettingsPanel">
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <ToggleButton x:Name="PauseWhenConfinedCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Pause while a game holds the cursor"
+                                              Checked="Guard_Changed" Unchecked="Guard_Changed" />
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Don't switch at the screen edges while a game holds the cursor" />
+                            </DockPanel>
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <ToggleButton x:Name="PauseInFullScreenCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Pause while a program is full screen"
+                                              Checked="Guard_Changed" Unchecked="Guard_Changed" />
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SettingTitle}" Text="Don't switch at the screen edges while a program is full screen" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" Text="This covers full-screen video too. The hotkeys always switch." />
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBox x:Name="NoSwitchAppsBox" Style="{StaticResource MaterialDesignOutlinedTextBox}" Margin="0,10,0,4"
+                                     materialDesign:HintAssist.Hint="Programs that never switch at the edges while in front (e.g. game.exe, other.exe)"
+                                     LostFocus="NoSwitchApps_LostFocus" />
+                        </StackPanel>
+                    </StackPanel>
+                </materialDesign:Card>
+
+                <!-- Clipboard -->
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="ClipboardTextOutline" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Clipboard" />
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="ShareClipboardCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Share copied text"
+                                          Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Share copied text with the connected computers" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
+                            </StackPanel>
                         </DockPanel>
                     </StackPanel>
+                </materialDesign:Card>
 
-                    <TextBlock x:Name="NoticeText" Style="{StaticResource Muted}" Foreground="{StaticResource WarningText}" Margin="0,10,0,0" Visibility="Collapsed" />
-                </StackPanel>
-            </materialDesign:Card>
+                <!-- Startup and updates -->
+                <materialDesign:Card Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel Style="{StaticResource CardHeader}">
+                            <materialDesign:PackIcon Kind="RocketLaunchOutline" Style="{StaticResource HeadingIcon}" />
+                            <TextBlock Style="{StaticResource Heading}" Text="Startup and updates" />
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="AutostartCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Start with Windows"
+                                          Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Start with Windows" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="Starts in the notification area. Closing this window keeps Edgehop running there; use Exit in its menu to quit." />
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="CheckForUpdatesCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Check for updates"
+                                          Checked="CheckForUpdates_Changed" Unchecked="CheckForUpdates_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Check for updates" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="Once a day, Edgehop asks GitHub whether a newer version is out and tells you here. It sends nothing about this computer, and never installs anything by itself." />
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Style="{StaticResource Divider}" Margin="0,6,0,14" />
+                        <DockPanel>
+                            <Button x:Name="CheckNowButton" DockPanel.Dock="Right" Content="Check now" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                    Click="CheckNow_Click" Margin="12,0,0,0" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="VersionText" Style="{StaticResource MaterialDesignBody1TextBlock}" />
+                                <TextBlock x:Name="CheckResultText" Style="{StaticResource Muted}" Margin="0,2,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </materialDesign:Card>
+            </StackPanel>
+        </ScrollViewer>
 
-            <!-- Devices: server = paired clients; client = servers on the network and paired servers -->
-            <materialDesign:Card Style="{StaticResource Card}">
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="MonitorMultiple" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock x:Name="DevicesHeading" Style="{StaticResource Heading}" Text="Devices" />
-                    </StackPanel>
-                    <TextBlock x:Name="DevicesEmptyText" Style="{StaticResource Muted}" />
-                    <ItemsControl x:Name="DeviceList" Grid.IsSharedSizeScope="True">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Grid Margin="0,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding Number}" Visibility="{Binding NumberVisibility}" ToolTip="{Binding NumberToolTip}"
-                                               Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" MinWidth="14" Margin="0,0,10,0"
-                                               Foreground="{DynamicResource MaterialDesign.Brush.Primary}" VerticalAlignment="Top" />
-                                    <Ellipse Grid.Column="1" Width="10" Height="10" Margin="0,6,12,0" VerticalAlignment="Top" Fill="{Binding StatusBrush}" />
-                                    <StackPanel Grid.Column="2">
-                                        <TextBlock Text="{Binding Name}" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" />
-                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="Wake" Visibility="{Binding WakeVisibility}" Style="{StaticResource MaterialDesignFlatButton}"
-                                                ToolTip="Send a Wake-on-LAN signal to start this computer" Click="Wake_Click" Margin="4,0,0,0" />
-                                        <Button Content="Speed…" Visibility="{Binding SpeedVisibility}" Style="{StaticResource MaterialDesignFlatButton}"
-                                                ToolTip="Pointer and scroll speed on this computer" Click="Speed_Click" Margin="4,0,0,0" />
-                                    </StackPanel>
-                                    <Button Grid.Column="4" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
-                                            Style="{StaticResource MaterialDesignOutlinedButton}"
-                                            Visibility="{Binding ActionVisibility}" Click="DeviceAction_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                    <Button Grid.Column="5" Content="Unpair" Visibility="{Binding UnpairVisibility}"
-                                            Style="{StaticResource MaterialDesignFlatButton}"
-                                            Click="Unpair_Click" Margin="4,0,0,0" VerticalAlignment="Center" />
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </materialDesign:Card>
-
-            <!-- Settings -->
-            <materialDesign:Card Style="{StaticResource Card}">
-                <StackPanel>
-                    <StackPanel Style="{StaticResource CardHeader}">
-                        <materialDesign:PackIcon Kind="Cog" Style="{StaticResource HeadingIcon}" />
-                        <TextBlock Style="{StaticResource Heading}" Text="Settings" />
-                    </StackPanel>
-                    <CheckBox x:Name="ShareClipboardCheck" Content="Share copied text with the connected computers"
-                              Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
-                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
-                               Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
-                    <CheckBox x:Name="ShowSwitchLabelCheck" Content="Show this computer's name when the mouse and keyboard arrive"
-                              Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
-                    <CheckBox x:Name="HighlightCursorCheck" Content="Highlight the cursor when they arrive" Margin="0,8,0,0"
-                              Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
-                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
-                               Text="Shown for about a second where the cursor appears. It never takes the keyboard or clicks away." />
-                    <!-- Server: games and full-screen programs -->
-                    <StackPanel x:Name="GuardSettingsPanel">
-                        <CheckBox x:Name="PauseWhenConfinedCheck" Content="Don't switch at the screen edges while a game holds the cursor"
-                                  Checked="Guard_Changed" Unchecked="Guard_Changed" />
-                        <CheckBox x:Name="PauseInFullScreenCheck" Content="Don't switch at the screen edges while a program is full screen" Margin="0,8,0,0"
-                                  Checked="Guard_Changed" Unchecked="Guard_Changed" />
-                        <TextBox x:Name="NoSwitchAppsBox" Style="{StaticResource MaterialDesignOutlinedTextBox}" Margin="30,12,0,0"
-                                 materialDesign:HintAssist.Hint="Never switch at the edges while these programs are in front (e.g. game.exe, other.exe)"
-                                 LostFocus="NoSwitchApps_LostFocus" />
-                        <TextBlock Style="{StaticResource Caption}" Margin="30,4,0,12"
-                                   Text="Full screen also covers full-screen video. The hotkeys always switch." />
-                    </StackPanel>
-                    <CheckBox x:Name="AutostartCheck" Content="Start with Windows" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
-                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
-                               Text="Starts in the notification area. Closing this window keeps Edgehop running there; use Exit in its menu to quit." />
-                    <CheckBox x:Name="CheckForUpdatesCheck" Content="Check for updates" Checked="CheckForUpdates_Changed" Unchecked="CheckForUpdates_Changed" />
-                    <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,8"
-                               Text="Once a day, Edgehop asks GitHub whether a newer version is out and tells you here. It sends nothing about this computer, and never installs anything by itself." />
-                    <StackPanel Orientation="Horizontal" Margin="30,0,0,0">
-                        <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,12,0" />
-                        <Button x:Name="CheckNowButton" Content="Check now" Style="{StaticResource MaterialDesignOutlinedButton}" Click="CheckNow_Click" />
-                    </StackPanel>
-                    <TextBlock x:Name="CheckResultText" Style="{StaticResource Muted}" Margin="30,6,0,0" Visibility="Collapsed" />
-                </StackPanel>
-            </materialDesign:Card>
-
-        </StackPanel>
-    </ScrollViewer>
+        <!-- Short messages (refused switch, copied, firewall fix result, ...) -->
+        <materialDesign:Snackbar x:Name="NoticeSnackbar" MessageQueue="{materialDesign:MessageQueue}" HorizontalAlignment="Center" MaxWidth="640" />
+    </Grid>
 </Window>
