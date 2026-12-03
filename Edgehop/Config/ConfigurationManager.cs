@@ -104,6 +104,21 @@ public sealed partial class ConfigurationManager
                 changed = true;
             }
 
+            var badSpeeds = config.PairedDevices.Count(d => !IsSpeed(d.PointerSpeed, AppConfig.MinPointerSpeed, AppConfig.MaxPointerSpeed)
+                                                            || !IsSpeed(d.WheelSpeed, AppConfig.MinWheelSpeed, AppConfig.MaxWheelSpeed));
+            if (badSpeeds > 0)
+            {
+                Log.Warn($"Reset {badSpeeds} invalid pointer or scroll speeds in config to 1.");
+                config.PairedDevices = [.. config.PairedDevices.Select(d => d with
+                {
+                    PointerSpeed = IsSpeed(d.PointerSpeed, AppConfig.MinPointerSpeed, AppConfig.MaxPointerSpeed) ? d.PointerSpeed : 1,
+                    WheelSpeed = IsSpeed(d.WheelSpeed, AppConfig.MinWheelSpeed, AppConfig.MaxWheelSpeed) ? d.WheelSpeed : 1,
+                })];
+                changed = true;
+            }
+
+            config.NoSwitchApps = [.. (config.NoSwitchApps ?? []).Where(a => !string.IsNullOrWhiteSpace(a)).Select(a => a.Trim())];
+
             changed |= RepairLayout(config);
 
             Config = config;
@@ -226,6 +241,36 @@ public sealed partial class ConfigurationManager
 
         return removed > 0;
     }
+
+    /// <summary>Server: sets a client's pointer and scroll speed (clamped to the allowed range).</summary>
+    public void SetClientSpeeds(Guid deviceId, double pointer, double wheel) => Update(config =>
+    {
+        var device = config.PairedDevices.Find(d => d.DeviceId == deviceId);
+        if (device is not null)
+        {
+            ReplacePairedDevice(config, device.CertSha256, d => d with
+            {
+                PointerSpeed = Math.Clamp(pointer, AppConfig.MinPointerSpeed, AppConfig.MaxPointerSpeed),
+                WheelSpeed = Math.Clamp(wheel, AppConfig.MinWheelSpeed, AppConfig.MaxWheelSpeed),
+            });
+        }
+    });
+
+    /// <summary>Remembers where to send a peer's Wake-on-LAN packet. Saves only if something changed.</summary>
+    public void SetWakeAddress(string certSha256, string mac, string broadcast)
+    {
+        lock (_sync)
+        {
+            var device = Config.PairedDevices.Find(d => string.Equals(d.CertSha256, certSha256, StringComparison.OrdinalIgnoreCase));
+            if (device is null || (device.MacAddress == mac && device.WakeBroadcast == broadcast))
+                return;
+
+            ReplacePairedDevice(Config, certSha256, d => d with { MacAddress = mac, WakeBroadcast = broadcast });
+            SaveCore();
+        }
+    }
+
+    private static bool IsSpeed(double value, double min, double max) => double.IsFinite(value) && value >= min && value <= max;
 
     private static bool IsFingerprint(string? value) => value is not null && FingerprintRegex().IsMatch(value);
 

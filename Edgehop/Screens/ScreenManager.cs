@@ -346,3 +346,52 @@ public sealed class EdgeDwell(int delayMs)
 
     public void Reset() => _active = false;
 }
+
+/// <summary>
+/// Scales mouse or wheel deltas by a per-client factor (dev-plan.md, Phase 10). The fraction left over is carried
+/// to the next event, so slow movements aren't lost at speeds below 1 and add up exactly at any speed; a change of
+/// direction drops the leftover from the other way. Hook-thread only; allocation-free.
+/// </summary>
+public sealed class MotionScaler
+{
+    private double _factor = 1;
+    private double _restX;
+    private double _restY;
+
+    /// <summary>1 = unchanged. Setting it drops any leftover fraction.</summary>
+    public double Factor
+    {
+        get => _factor;
+        set
+        {
+            _factor = double.IsFinite(value) && value > 0 ? value : 1;
+            Reset();
+        }
+    }
+
+    public (int X, int Y) Scale(int dx, int dy) =>
+        _factor == 1 ? (dx, dy) : (Step(dx, ref _restX), Step(dy, ref _restY));
+
+    public void Reset() => _restX = _restY = 0;
+
+    /// <summary>
+    /// The delta to test for an edge push: the scaled one, or one pixel in the raw direction when slowing down
+    /// rounded a movement to nothing. Otherwise a slow push against a switch edge at speed below 1 would
+    /// alternate between pushing and not, and never complete the dwell.
+    /// </summary>
+    public static int PushDelta(int raw, int scaled) => scaled != 0 ? scaled : Math.Sign(raw);
+
+    private int Step(int delta, ref double rest)
+    {
+        if (delta == 0)
+            return 0;
+
+        if (rest != 0 && Math.Sign(rest) != Math.Sign(delta))
+            rest = 0;
+
+        var exact = delta * _factor + rest;
+        var whole = (int)Math.Truncate(exact);
+        rest = exact - whole;
+        return whole;
+    }
+}

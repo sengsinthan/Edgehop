@@ -42,6 +42,7 @@ public sealed unsafe class InputCapture : IDisposable
     private const uint WM_APP_PAUSE = WM_APP + 8;   // wParam: 0 resume, 1 pause, 2 toggle (hotkey)
     private const uint WM_APP_DESKTOP = WM_APP + 9; // the input desktop changed (secure screen shown or closed)
     private const uint WM_APP_JUMP = WM_APP + 10;   // hotkey: to client number wParam (1–8)
+    private const uint WM_APP_GUARD = WM_APP + 11;  // ForegroundWatch changed _requestedGuard
 
     private const int ModLeftCtrl = 1 << 0;
     private const int ModRightCtrl = 1 << 1;
@@ -87,6 +88,10 @@ public sealed unsafe class InputCapture : IDisposable
     private readonly Func<Guid, bool> _isReachable; // cached: no allocation per mouse event
     private ScreenEdge _pushEdge;
     private ScreenEdge _switchEdge;
+    private readonly MotionScaler _pointerScale = new(); // the target client's pointer speed
+    private readonly MotionScaler _wheelScale = new();   // and scroll speed (X horizontal, Y vertical)
+    private bool _guardBlocked;                          // a game or full-screen program is in front: edges don't switch
+    private volatile bool _requestedGuard;               // what ForegroundWatch asked for; copied in on the hook thread
     private Guid _switchTarget;
     private POINT _edgePoint;
 
@@ -185,6 +190,17 @@ public sealed unsafe class InputCapture : IDisposable
             PostThreadMessageW(_threadId, WM_APP_PAUSE, paused ? 1u : 0u, 0);
     }
 
+    /// <summary>
+    /// Pauses (true) or resumes switching at the screen edges, for a game or full-screen program in front
+    /// (<see cref="ForegroundWatch"/>). Hotkeys still switch. Safe from any thread; kept across a restart of the hooks.
+    /// </summary>
+    public void SetEdgeGuard(bool blocked)
+    {
+        _requestedGuard = blocked;
+        if (_threadId != 0)
+            PostThreadMessageW(_threadId, WM_APP_GUARD, 0, 0);
+    }
+
     /// <summary>A client disconnected: if it had control, control returns here. Safe from any thread.</summary>
     public void OnClientDisconnected()
     {
@@ -200,6 +216,7 @@ public sealed unsafe class InputCapture : IDisposable
         _router.Reset();
         InitializeModifiers();
         LoadSettings();
+        _guardBlocked = _requestedGuard;
         s_current = this;
         var module = GetModuleHandleW(null);
         _mouseHook = SetWindowsHookExW(WH_MOUSE_LL, &MouseProc, module, 0);
@@ -237,6 +254,10 @@ public sealed unsafe class InputCapture : IDisposable
                         continue;
                     case WM_APP_JUMP:
                         JumpToClient((int)msg.wParam);
+                        continue;
+                    case WM_APP_GUARD:
+                        _guardBlocked = _requestedGuard;
+                        _dwell.Reset();
                         continue;
                     case WM_APP_EDGE:
                         CrossEdge();
@@ -299,8 +320,18 @@ public sealed unsafe class InputCapture : IDisposable
         _dwell.DelayMs = config.SwitchDelayMs;
         _dwell.Reset();
         _localMonitors = [.. ScreenManager.GetMonitors()];
+        if (_remote)
+            ApplySpeeds(_target); // the speeds may have changed while this client has control
         Log.Info($"Edge switching: {_links.Length / 2} layout connections, delay {config.SwitchDelayMs} ms, corners {_cornerSize} px, " +
                  $"monitors {string.Join(", ", _localMonitors)}.");
+    }
+
+    /// <summary>Uses the client's pointer and scroll speed from now on.</summary>
+    private void ApplySpeeds(Guid client)
+    {
+        var device = _configuration.Config.PairedDevices.Find(d => d.DeviceId == client);
+        _pointerScale.Factor = device?.PointerSpeed ?? 1;
+        _wheelScale.Factor = device?.WheelSpeed ?? 1;
     }
 
     /// <summary>Crosses the edge the hook detected: to the next client, or back to this computer.</summary>
@@ -440,6 +471,7 @@ public sealed unsafe class InputCapture : IDisposable
         _targetName = _connections.GetClientName(target);
         _targetMonitors = screens;
         _cursor = cursor;
+        ApplySpeeds(target);
         _remoteButtons = 0;
         _remote = true;
         _dwell.Reset();
@@ -635,11 +667,11 @@ public sealed unsafe class InputCapture : IDisposable
                 return true;
 
             case WM_MOUSEWHEEL:
-                _connections.TrySendInput(_target, new MouseWheelMessage(WheelDelta(info->mouseData), false));
+                SendWheel(_wheelScale.Scale(0, WheelDelta(info->mouseData)).Y, horizontal: false);
                 return true;
 
             case WM_MOUSEHWHEEL:
-                _connections.TrySendInput(_target, new MouseWheelMessage(WheelDelta(info->mouseData), true));
+                SendWheel(_wheelScale.Scale(WheelDelta(info->mouseData), 0).X, horizontal: true);
                 return true;
 
             default:
@@ -757,9 +789,9 @@ public sealed unsafe class InputCapture : IDisposable
     /// </summary>
     private bool OnLocalMove(MSLLHOOKSTRUCT* info)
     {
-        if (_localButtons != 0 || _paused)
+        if (_localButtons != 0 || _paused || _guardBlocked)
         {
-            _dwell.Reset(); // no switching while dragging or paused
+            _dwell.Reset(); // no switching while dragging, paused, or with a game in front
             return false;
         }
 
@@ -790,9 +822,11 @@ public sealed unsafe class InputCapture : IDisposable
         if ((dx | dy) == 0)
             return;
 
+        // The client's pointer speed. The edge test uses the scaled delta too, or at least one pixel of push.
+        var (sx, sy) = _pointerScale.Scale(dx, dy);
         var cursor = _cursor!;
-        var (requestedX, requestedY) = (cursor.X + dx, cursor.Y + dy);
-        if (cursor.Move(dx, dy))
+        var (requestedX, requestedY) = (cursor.X + MotionScaler.PushDelta(dx, sx), cursor.Y + MotionScaler.PushDelta(dy, sy));
+        if ((sx | sy) != 0 && cursor.Move(sx, sy))
             _connections.TrySendInput(_target, new MouseMoveMessage(cursor.X, cursor.Y));
 
         if (_remoteButtons != 0)
@@ -846,6 +880,13 @@ public sealed unsafe class InputCapture : IDisposable
     private static MouseButton XButton(uint mouseData) => (mouseData >> 16) == XBUTTON2 ? MouseButton.X2 : MouseButton.X1;
 
     private static short WheelDelta(uint mouseData) => unchecked((short)(mouseData >> 16));
+
+    /// <summary>A scaled wheel turn; nothing while slowing down hasn't added up to a step yet.</summary>
+    private void SendWheel(int delta, bool horizontal)
+    {
+        if (delta != 0)
+            _connections.TrySendInput(_target, new MouseWheelMessage((short)Math.Clamp(delta, short.MinValue, short.MaxValue), horizontal));
+    }
 
     private void ReportFault(Exception ex)
     {

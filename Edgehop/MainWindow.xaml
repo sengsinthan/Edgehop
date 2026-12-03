@@ -206,6 +206,8 @@
                                 <TextBlock x:Name="PausedText" Style="{StaticResource MaterialDesignSubtitle2TextBlock}" TextWrapping="Wrap"
                                            Foreground="{StaticResource WarningText}" Margin="0,0,0,8" Visibility="Collapsed"
                                            Text="Switching is paused: the mouse and keyboard stay on this computer." />
+                                <TextBlock x:Name="GuardText" Style="{StaticResource MaterialDesignSubtitle2TextBlock}" TextWrapping="Wrap"
+                                           Foreground="{StaticResource WarningText}" Margin="0,0,0,8" Visibility="Collapsed" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                                     <Button Content="Arrange screens…" Style="{StaticResource MaterialDesignOutlinedButton}" Click="ArrangeScreens_Click" Margin="0,0,8,0" />
                                     <Button x:Name="PauseButton" Content="Pause switching" Style="{StaticResource MaterialDesignOutlinedButton}" Click="PauseButton_Click" />
@@ -258,6 +260,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="{Binding Number}" Visibility="{Binding NumberVisibility}" ToolTip="{Binding NumberToolTip}"
                                                Style="{StaticResource MaterialDesignSubtitle1TextBlock}" FontWeight="Medium" MinWidth="14" Margin="0,0,10,0"
@@ -267,10 +270,16 @@
                                         <TextBlock Text="{Binding Name}" Style="{StaticResource MaterialDesignSubtitle1TextBlock}" />
                                         <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" />
                                     </StackPanel>
-                                    <Button Grid.Column="3" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Wake" Visibility="{Binding WakeVisibility}" Style="{StaticResource MaterialDesignFlatButton}"
+                                                ToolTip="Send a Wake-on-LAN signal to start this computer" Click="Wake_Click" Margin="4,0,0,0" />
+                                        <Button Content="Speed…" Visibility="{Binding SpeedVisibility}" Style="{StaticResource MaterialDesignFlatButton}"
+                                                ToolTip="Pointer and scroll speed on this computer" Click="Speed_Click" Margin="4,0,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="4" Content="{Binding ActionText}" IsEnabled="{Binding ActionEnabled}"
                                             Style="{StaticResource MaterialDesignOutlinedButton}"
                                             Visibility="{Binding ActionVisibility}" Click="DeviceAction_Click" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                    <Button Grid.Column="4" Content="Unpair" Visibility="{Binding UnpairVisibility}"
+                                    <Button Grid.Column="5" Content="Unpair" Visibility="{Binding UnpairVisibility}"
                                             Style="{StaticResource MaterialDesignFlatButton}"
                                             Click="Unpair_Click" Margin="4,0,0,0" VerticalAlignment="Center" />
                                 </Grid>
@@ -297,6 +306,18 @@
                               Checked="SwitchLabel_Changed" Unchecked="SwitchLabel_Changed" />
                     <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Shown for about a second where the cursor appears. It never takes the keyboard or clicks away." />
+                    <!-- Server: games and full-screen programs -->
+                    <StackPanel x:Name="GuardSettingsPanel">
+                        <CheckBox x:Name="PauseWhenConfinedCheck" Content="Don't switch at the screen edges while a game holds the cursor"
+                                  Checked="Guard_Changed" Unchecked="Guard_Changed" />
+                        <CheckBox x:Name="PauseInFullScreenCheck" Content="Don't switch at the screen edges while a program is full screen" Margin="0,8,0,0"
+                                  Checked="Guard_Changed" Unchecked="Guard_Changed" />
+                        <TextBox x:Name="NoSwitchAppsBox" Style="{StaticResource MaterialDesignOutlinedTextBox}" Margin="30,12,0,0"
+                                 materialDesign:HintAssist.Hint="Never switch at the edges while these programs are in front (e.g. game.exe, other.exe)"
+                                 LostFocus="NoSwitchApps_LostFocus" />
+                        <TextBlock Style="{StaticResource Caption}" Margin="30,4,0,12"
+                                   Text="Full screen also covers full-screen video. The hotkeys always switch." />
+                    </StackPanel>
                     <CheckBox x:Name="AutostartCheck" Content="Start with Windows" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
                     <TextBlock Style="{StaticResource Caption}" Margin="30,2,0,12"
                                Text="Starts in the notification area. Closing this window keeps Edgehop running there; use Exit in its menu to quit." />

@@ -444,6 +444,22 @@ public sealed class ConnectionManager : IAsyncDisposable
                 config.LastServerAddress = clientAddress;
         });
 
+        // For Wake-on-LAN later: its network card address, while it's reachable (off this thread: ARP may wait).
+        var fingerprint = peer.PeerFingerprint;
+        var address = peer.RemoteEndPoint.Address;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (WakeOnLan.Learn(address) is { } wake)
+                    _configuration.SetWakeAddress(fingerprint, wake.Mac, wake.Broadcast);
+            }
+            catch (Exception ex) when (ex is NetworkInformationException or IOException or UnauthorizedAccessException)
+            {
+                Log.Info($"Couldn't learn the Wake-on-LAN address of {address}: {ex.Message}");
+            }
+        });
+
         if (_configuration.Config.Role == DeviceRole.Server)
         {
             UpdateReadySnapshot();

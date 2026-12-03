@@ -27,13 +27,14 @@ public partial class MainWindow : Window
     private readonly InputCapture _capture;
     private readonly DeviceDiscovery _discovery;
     private readonly Updater _updater;
+    private readonly ForegroundWatch _watch;
     private readonly DispatcherTimer _clock;
     private bool _initializing;
     private ConnectionStatus _status;
     private DateTime _noticeUntilUtc;
 
     public MainWindow(ConfigurationManager configuration, CertificateStore certificate, ConnectionManager connections, InputCapture capture,
-        DeviceDiscovery discovery, Updater updater)
+        DeviceDiscovery discovery, Updater updater, ForegroundWatch watch)
     {
         _initializing = true;
         InitializeComponent();
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
         _capture = capture;
         _discovery = discovery;
         _updater = updater;
+        _watch = watch;
         var config = configuration.Config;
 
         NameText.Text = config.DisplayName;
@@ -58,6 +60,9 @@ public partial class MainWindow : Window
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
         ShowSwitchLabelCheck.IsChecked = config.ShowSwitchLabel;
         HighlightCursorCheck.IsChecked = config.HighlightCursor;
+        PauseWhenConfinedCheck.IsChecked = config.PauseWhenCursorConfined;
+        PauseInFullScreenCheck.IsChecked = config.PauseInFullScreen;
+        NoSwitchAppsBox.Text = string.Join(", ", config.NoSwitchApps);
         AutostartCheck.IsChecked = Autostart.IsEnabled();
         CheckForUpdatesCheck.IsChecked = config.CheckForUpdates;
         VersionText.Text = updater.CurrentVersion is { } version ? $"Version {version.ToString(3)}" : "Development build";
@@ -69,6 +74,7 @@ public partial class MainWindow : Window
         connections.StatusChanged += status => Dispatcher.InvokeAsync(() => Render(status));
         capture.ModeChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
         capture.PausedChanged += _ => Dispatcher.InvokeAsync(() => Render(_status));
+        watch.Changed += _ => Render(_status); // raised on the UI thread
         capture.Notice += message => Dispatcher.InvokeAsync(() => ShowNotice(message));
         discovery.ServersChanged += () => Dispatcher.InvokeAsync(() => Render(_status));
 
@@ -297,6 +303,9 @@ public partial class MainWindow : Window
         RemoteModeText.Visibility = _capture.IsRemote ? Visibility.Visible : Visibility.Collapsed;
         RemoteModeText.Text = $"The mouse and keyboard are on {_capture.RemoteName ?? "another computer"}.";
         PausedText.Visibility = _capture.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        GuardText.Visibility = _watch.Reason is not null && !_capture.IsPaused ? Visibility.Visible : Visibility.Collapsed;
+        GuardText.Text = $"Switching at the screen edges is paused: {_watch.Reason}. The hotkeys still work.";
+        GuardSettingsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
         PauseButton.Content = _capture.IsPaused ? "Resume switching" : "Pause switching";
         NoticeText.Visibility = now < _noticeUntilUtc ? Visibility.Visible : Visibility.Collapsed;
 
@@ -337,12 +346,13 @@ public partial class MainWindow : Window
                 .Select((d, index) =>
                 {
                     var number = index < AppConfig.MaxHotkeyNumber ? (index + 1).ToString(CultureInfo.InvariantCulture) : "";
+                    var speeds = SpeedText(d);
                     if (connected.TryGetValue(d.DeviceId, out var peer))
-                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null, number);
+                        return new DeviceRow(d.DeviceId, peer.Name, $"Connected · {peer.Address}{FormatLatency(peer.LatencyMs)}{speeds}", QualityBrush(peer.LatencyMs), "Disconnect", true, true, null, number, CanTune: true);
                     if (_connections.IsBlocked(d.DeviceId))
-                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null, number);
-                    return new DeviceRow(d.DeviceId, d.Name, d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}",
-                        Grey, "", false, true, null, number);
+                        return new DeviceRow(d.DeviceId, d.Name, "Disconnected by you. It reconnects when you allow it.", Red, "Reconnect", true, true, null, number, CanTune: true);
+                    return new DeviceRow(d.DeviceId, d.Name, (d.LastAddress is null ? "Offline" : $"Offline · last seen at {d.LastAddress}") + speeds,
+                        Grey, "", false, true, null, number, CanTune: true, CanWake: d.MacAddress is not null);
                 })
                 .ToList();
             LayoutSummaryText.Text = UI.LayoutWindow.Describe(config.Layout, config.DeviceId, NameOf);
@@ -369,7 +379,7 @@ public partial class MainWindow : Window
                     if (heard is not null)
                         return new DeviceRow(id, name, $"On this network · {address} · {pairedText}", Blue, "Connect", true, paired is not null, address);
                     return new DeviceRow(id, name, address is null ? "Not found on this network" : $"Not found on this network · last at {address}",
-                        Grey, "Connect", address is not null, true, address);
+                        Grey, "Connect", address is not null, true, address, CanWake: paired?.MacAddress is not null);
                 })
                 .OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
@@ -380,6 +390,66 @@ public partial class MainWindow : Window
         // Rebuild only on change: recreating the buttons every second would swallow clicks.
         if (DeviceList.ItemsSource is not IEnumerable<DeviceRow> old || !old.SequenceEqual(rows))
             DeviceList.ItemsSource = rows;
+    }
+
+    /// <summary>" · pointer 1.5×, scroll 2.0×" for speeds other than 1, else "".</summary>
+    private static string SpeedText(PairedDevice device)
+    {
+        var parts = new List<string>(2);
+        if (device.PointerSpeed != 1)
+            parts.Add($"pointer {UI.SpeedWindow.Format(device.PointerSpeed)}");
+        if (device.WheelSpeed != 1)
+            parts.Add($"scroll {UI.SpeedWindow.Format(device.WheelSpeed)}");
+        return parts.Count == 0 ? "" : " · " + string.Join(", ", parts);
+    }
+
+    private void Speed_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row })
+            return;
+
+        new UI.SpeedWindow(_configuration, _capture, row.DeviceId) { Owner = this }.ShowDialog();
+        Render(_status);
+    }
+
+    private async void Wake_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: DeviceRow row } button)
+            return;
+
+        var device = _configuration.Config.PairedDevices.Find(d => d.DeviceId == row.DeviceId);
+        button.IsEnabled = false;
+        var error = await WakeOnLan.SendAsync(device?.MacAddress, device?.WakeBroadcast);
+        ShowNotice(error ?? $"Wake-up signal sent to {row.Name}. It connects once it's on and Edgehop runs there (after sign-in, if it was shut down).");
+        await Task.Delay(3000); // don't flood it with repeated clicks
+        button.IsEnabled = true;
+    }
+
+    private void Guard_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var confined = PauseWhenConfinedCheck.IsChecked == true;
+        var fullScreen = PauseInFullScreenCheck.IsChecked == true;
+        _configuration.Update(c =>
+        {
+            c.PauseWhenCursorConfined = confined;
+            c.PauseInFullScreen = fullScreen;
+        });
+        _watch.Refresh();
+    }
+
+    private void NoSwitchApps_LostFocus(object sender, RoutedEventArgs e)
+    {
+        var apps = ForegroundWatch.ParseAppList(NoSwitchAppsBox.Text);
+        NoSwitchAppsBox.Text = string.Join(", ", apps);
+        if (apps.SequenceEqual(_configuration.Config.NoSwitchApps, StringComparer.OrdinalIgnoreCase))
+            return;
+
+        _configuration.Update(c => c.NoSwitchApps = apps);
+        Logging.Log.Info(apps.Count == 0 ? "No programs block edge switching." : $"Programs that block edge switching: {string.Join(", ", apps)}.");
+        _watch.Refresh();
     }
 
     private string NameOf(Guid id) =>
@@ -706,8 +776,13 @@ public sealed record AddressRow(string Text, string InterfaceName);
 
 /// <summary>A row in the device list. Public so WPF data binding can read it.</summary>
 public sealed record DeviceRow(
-    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address, string Number = "")
+    Guid DeviceId, string Name, string Detail, Brush StatusBrush, string ActionText, bool ActionEnabled, bool CanUnpair, string? Address, string Number = "",
+    bool CanTune = false, bool CanWake = false)
 {
+    public Visibility SpeedVisibility => CanTune ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility WakeVisibility => CanWake ? Visibility.Visible : Visibility.Collapsed;
+
     public Visibility NumberVisibility => Number.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public string? NumberToolTip => Number.Length > 0 ? $"Ctrl+Alt+Shift+{Number} moves the mouse and keyboard here" : null;

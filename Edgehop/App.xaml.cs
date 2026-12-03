@@ -28,6 +28,7 @@ public partial class App : Application
     private InputInjector? _injector;
     private DeviceDiscovery? _discovery;
     private InputCapture? _capture;
+    private ForegroundWatch? _watch;
     private ClipboardSync? _clipboard;
     private TrayIcon? _tray;
     private MainWindow? _window;
@@ -92,6 +93,7 @@ public partial class App : Application
         _injector = new InputInjector();
         _discovery = new DeviceDiscovery(configuration);
         _capture = new InputCapture(_connections, configuration);
+        _watch = new ForegroundWatch(configuration, _capture, Dispatcher);
         _clipboard = new ClipboardSync(configuration, _connections, Dispatcher);
         _updater = new Updater(configuration);
 
@@ -107,7 +109,7 @@ public partial class App : Application
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
-        _window = new MainWindow(configuration, _certificate, _connections, _capture, _discovery, _updater);
+        _window = new MainWindow(configuration, _certificate, _connections, _capture, _discovery, _updater, _watch);
         MainWindow = _window;
         _clipboard.Notice += _window.ShowNotice;
 
@@ -148,6 +150,7 @@ public partial class App : Application
         _connections.Start();
         _discovery.Start(); // server: announce; client: listen for servers
         _clipboard.Start();
+        _watch.Start(); // server: no edge switching with a game in front (it idles on a client)
         _updater.Start();
         UpdateTray();
     }
@@ -174,6 +177,7 @@ public partial class App : Application
             _updater?.Dispose();
             _tray?.Dispose();
             _overlay.Close();
+            _watch?.Dispose();
             _clipboard?.Dispose();
             _capture?.Stop();
             if (_discovery is not null)
