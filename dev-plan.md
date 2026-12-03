@@ -226,7 +226,7 @@ Edgehop/                             WPF app, net11.0-windows
   Update/                            update check (Phase 7) and one-click install (Phase 8)
     UpdateChecker.cs                 pure: release JSON, versions, release files, checksums, signature, install folder check
     Updater.cs                       schedule, HTTP, offer and skip, download and verify
-    UpdateKey.cs                     public key for update signatures (null until created)
+    UpdateKey.cs                     public key for update signatures
 Edgehop.Tests/                       xUnit, net11.0-windows, references Edgehop
   ProtocolTests.cs
   ScreenManagerTests.cs
@@ -425,7 +425,7 @@ Checklist: clipboard copy both directions (only when enabled on both), the pause
 
 ### Automatic updates (Phases 7–8): design
 
-Status: Phases 7 and 8 done. One-click install stays off until the signing key is created (`UpdateKey.PublicKey` is null until then; see Signing key). Phase 7 finds and announces new releases; Phase 8 installs them with one click.
+Status: Phases 7 and 8 done. The signing key was created for 1.2.1, the first release with `UpdateKey.PublicKey` set: one-click install works from that version on, and 1.2.0 or older is updated by hand once (see Signing key). Phase 7 finds and announces new releases; Phase 8 installs them with one click.
 
 **Why built in, not a framework.** Velopack/Squirrel would add a third-party dependency (ruled out in §5) and replace the Inno installer. ClickOnce doesn't suit a self-contained single-file app. The existing pieces already do most of the work: GitHub Releases host the files, and the setup installs per user, without admin rights, and can run silently. The updater uses only `HttpClient`, `System.Text.Json` and `System.Security.Cryptography`.
 
@@ -471,7 +471,7 @@ Checklist (two PCs, a test repository through `EDGEHOP_UPDATE_REPO`): a pre-rele
 Tasks:
 - [x] `UpdateChecker`: pick the setup and checksum files from `assets[]` by name; parse `SHA256SUMS.txt` (LF and CRLF, case-insensitive hash, exact file names, duplicate names rejected), verify the ECDSA signature, match the setup's hash, the installed-copy check.
 - [x] `Updater`: download with progress, Cancel and a stall timeout, size checks, verification, then the exit-and-hand-over sequence in `App.OnExit`.
-- [x] `Update/UpdateKey.cs` (null until the key exists); `installer\update-signing.cs` (new-key, sign); `installer\release.ps1` (build, zip, sums, signature); `.gitignore` `*.key`. Still to do, by the owner: create the key (`new-key`) and commit `UpdateKey.cs`.
+- [x] `Update/UpdateKey.cs` (the public key, committed for 1.2.1); `installer\update-signing.cs` (new-key, sign); `installer\release.ps1` (build, zip, sums, signature); `.gitignore` `*.key`.
 - [x] `Edgehop.iss`: the `skipifnotsilent` `[Run]` entry that restarts the app with `--tray`.
 - [x] Client: an update check on a protocol mismatch and the matching notice.
 - [x] Unit tests: release files, checksum parsing, signature verification with test key pairs (valid, changed sums, changed signature, other key, other curve, empty input), hash matching, the installed-copy check, the setup's command line, and that `UpdateKey` is unset or a valid P-256 key.
