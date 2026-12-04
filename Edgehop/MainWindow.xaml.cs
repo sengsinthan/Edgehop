@@ -9,6 +9,7 @@ using Edgehop.Input;
 using Edgehop.Network;
 using Edgehop.Screens;
 using Edgehop.Security;
+using Edgehop.UI;
 using Edgehop.Update;
 
 namespace Edgehop;
@@ -779,6 +780,78 @@ public partial class MainWindow : Window
         finally
         {
             CheckNowButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Collects the support report (the firewall and the log off the UI thread) and copies it.</summary>
+    private async void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        CopyDiagnosticsButton.IsEnabled = false;
+        try
+        {
+            var config = _configuration.Config;
+            var status = _connections.Status;
+            var isServer = config.Role == DeviceRole.Server;
+            var peers = new DiagnosticsPeers(
+                status,
+                isServer ? _connections.GetReachableClients() : [],
+                config.PairedDevices.Where(d => _connections.IsBlocked(d.DeviceId)).Select(d => d.DeviceId).ToList(),
+                isServer
+                    ? config.PairedDevices.Select(d => (d.DeviceId, Screens: _connections.GetClientScreens(d.DeviceId)))
+                        .Where(x => x.Screens is not null).ToDictionary(x => x.DeviceId, x => x.Screens!)
+                    : new Dictionary<Guid, ScreenRect[]>());
+            var remote = isServer && _capture.IsRemote;
+            var paused = isServer && _capture.IsPaused;
+            var guard = isServer ? _watch.Reason : null;
+            var version = _updater.CurrentVersion;
+
+            // The firewall check reads every rule through COM, and the log can be long: both off the UI thread.
+            var (firewall, active, log) = await Task.Run(() =>
+            {
+                var snapshot = FirewallCheck.Read();
+                var protocol = isServer ? FirewallProtocol.Tcp : FirewallProtocol.Udp;
+                var port = isServer ? config.Port : DeviceDiscovery.DefaultPort;
+                var result = snapshot is not null && Environment.ProcessPath is { } exe ? FirewallCheck.Evaluate(snapshot, exe, protocol, port) : null;
+                return (result, snapshot?.Active ?? FirewallProfiles.None, UI.Diagnostics.Section("Log (end of today's)", () => UI.Diagnostics.LogLinesOf(Logging.Log.CurrentFile)));
+            });
+
+            DiagnosticsSection[] sections =
+            [
+                UI.Diagnostics.Section("Edgehop", () => UI.Diagnostics.EdgehopLines(version, Environment.ProcessPath, Environment.IsPrivilegedProcess, Autostart.IsEnabled())),
+                UI.Diagnostics.Section("Windows", () => UI.Diagnostics.WindowsLines(Environment.OSVersion.Version, Environment.Version, NativeMethods.IsPerMonitorV2Aware())),
+                UI.Diagnostics.Section("Network", () => UI.Diagnostics.NetworkLines(config, status, firewall, active, ConnectionManager.GetLocalIPv4Addresses())),
+                UI.Diagnostics.Section("Computers", () => UI.Diagnostics.ComputerLines(config, peers)),
+                UI.Diagnostics.Section("Screens", () => UI.Diagnostics.ScreenLines(config, ScreenManager.GetMonitors(), peers)),
+                UI.Diagnostics.Section("Settings", () => UI.Diagnostics.SettingsLines(config, remote, paused, guard)),
+                log,
+            ];
+
+            Clipboard.SetDataObject(UI.Diagnostics.Format(DateTime.Now, sections), copy: true);
+            Logging.Log.Info("Diagnostics copied to the clipboard.");
+            ShowNotice("Diagnostics copied. They include computer names and local network addresses, but no keys or clipboard contents.");
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException)
+        {
+            Logging.Log.Warn("Copying the diagnostics failed", ex);
+            ShowNotice("Couldn't copy the diagnostics: another program is using the clipboard. Try again.");
+        }
+        finally
+        {
+            CopyDiagnosticsButton.IsEnabled = true;
+        }
+    }
+
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.LogDirectory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.LogDirectory) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            Logging.Log.Warn("Opening the log folder failed", ex);
+            ShowNotice($"Couldn't open the log folder. It's at {AppPaths.LogDirectory}.");
         }
     }
 

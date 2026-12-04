@@ -539,6 +539,20 @@
                                 <TextBlock x:Name="CheckResultText" Style="{StaticResource Muted}" Margin="0,2,0,0" Visibility="Collapsed" />
                             </StackPanel>
                         </DockPanel>
+                        <Border Style="{StaticResource Divider}" Margin="0,14" />
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource MaterialDesignIconButton}" Click="OpenLogFolder_Click" Margin="4,0,0,0"
+                                    ToolTip="Open the log folder" AutomationProperties.Name="Open the log folder">
+                                <materialDesign:PackIcon Kind="FolderOpenOutline" />
+                            </Button>
+                            <Button x:Name="CopyDiagnosticsButton" DockPanel.Dock="Right" Content="Copy diagnostics" Style="{StaticResource MaterialDesignOutlinedButton}"
+                                    Click="CopyDiagnostics_Click" Margin="12,0,0,0" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource MaterialDesignBody1TextBlock}" Text="Something not working?" />
+                                <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0"
+                                           Text="Copy diagnostics puts a report on the clipboard to paste into a question: versions, network and firewall, computers, screens, settings and the end of today's log. No keys or clipboard contents." />
+                            </StackPanel>
+                        </DockPanel>
                     </StackPanel>
                 </materialDesign:Card>
             </StackPanel>

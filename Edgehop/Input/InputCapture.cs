@@ -204,6 +204,16 @@ public sealed unsafe class InputCapture : IDisposable
             PostThreadMessageW(_threadId, WM_APP_GUARD, 0, 0);
     }
 
+    /// <summary>
+    /// Moves control to computer <paramref name="number"/> in the device list, exactly like Ctrl+Alt+Shift+N
+    /// (the tray's Switch to menu). Safe from any thread.
+    /// </summary>
+    public void JumpTo(int number)
+    {
+        if (_threadId != 0)
+            PostThreadMessageW(_threadId, WM_APP_JUMP, (nuint)number, 0);
+    }
+
     /// <summary>A client disconnected: if it had control, control returns here. Safe from any thread.</summary>
     public void OnClientDisconnected()
     {

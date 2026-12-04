@@ -269,6 +269,18 @@ internal static unsafe partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool LockWorkStation();
 
+    private const nint DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4;
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetThreadDpiAwarenessContext();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AreDpiAwarenessContextsEqual(nint a, nint b);
+
+    /// <summary>The calling thread is Per-Monitor V2 DPI aware (the manifest asks for it; all coordinates rely on it).</summary>
+    public static bool IsPerMonitorV2Aware() => AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
     // ---- Overlay windows (UI/SwitchOverlay): click-through, never activated, placed in physical pixels ----
 
     public const int GWL_EXSTYLE = -20;
