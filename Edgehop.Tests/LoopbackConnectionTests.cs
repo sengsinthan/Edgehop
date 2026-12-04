@@ -490,6 +490,60 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
             .WaitAsync(waiting.RetryAtUtc!.Value - DateTime.UtcNow - TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
+    public async Task Client_FollowsItsServer_ToTheAddressDiscoveryHears()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var serverId = server.Configuration.Config.DeviceId;
+        Assert.Equal(serverId, client.Configuration.Config.LastServerDeviceId);
+
+        // The saved address stops working (the server "moved"): discovery hears it at the right one.
+        var stale = $"127.0.0.1:{GetFreePort()}";
+        client.Configuration.Update(c => c.LastServerAddress = stale);
+        client.Connections.DiscoveredServers = () => [new DiscoveredServer(serverId, "server", "127.0.0.1", _port, DateTime.UtcNow)];
+        await client.Connections.ConnectAsync(stale);
+        await WaitFor(client, s => s.State == ConnectionState.Reconnecting);
+
+        client.Connections.OnServersHeard();
+
+        await WaitFor(client, s => s.State == ConnectionState.Connected);
+        Assert.Equal(ServerAddress, client.Configuration.Config.LastServerAddress);
+    }
+
+    [Fact]
+    public async Task FollowedAddress_ThatIsNotThePairedServer_NeverPairs_AndIsIgnored()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var serverId = server.Configuration.Config.DeviceId;
+        await server.DisposeAsync();
+        await WaitFor(client, s => s.State == ConnectionState.Reconnecting);
+
+        // Someone else announces the paired server's ID, with pairing open.
+        var impostorPort = GetFreePort();
+        var impostor = StartNode(_secondClientDir, DeviceRole.Server, name: "impostor", port: impostorPort);
+        await WaitFor(impostor, s => s.State == ConnectionState.Listening);
+        impostor.Connections.OpenPairingWindow();
+        var sawPairing = false;
+        client.Connections.StatusChanged += s => sawPairing |= s.State == ConnectionState.Pairing;
+        client.Connections.DiscoveredServers = () => [new DiscoveredServer(serverId, "server", "127.0.0.1", impostorPort, DateTime.UtcNow)];
+
+        client.Connections.OnServersHeard();
+
+        var status = await WaitFor(client, s => s is { State: ConnectionState.Reconnecting, Message: not null } && s.Message.Contains("certificate", StringComparison.Ordinal));
+        Assert.Contains("paired server", status.Message);
+        Assert.False(sawPairing);
+        Assert.Equal(ServerAddress, client.Configuration.Config.LastServerAddress);
+
+        // The real server comes back at the saved address: the client returns to it, never to the impostor.
+        var back = StartNode(_serverDir, DeviceRole.Server);
+        await WaitFor(back, s => s.State == ConnectionState.Listening);
+        client.Connections.RetryNow();
+        await WaitFor(client, s => s.State == ConnectionState.Connected);
+        Assert.Equal("server", client.Connections.Status.PeerName);
+        Assert.False(sawPairing);
+        Assert.Equal(ServerAddress, client.Configuration.Config.LastServerAddress);
+    }
+
     private async Task<Node> PairAnotherClientAsync(Node server, TempDirectory dir, string name)
     {
         server.Connections.OpenPairingWindow();
@@ -521,14 +575,14 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         return (server, client);
     }
 
-    private Node StartNode(TempDirectory dir, DeviceRole role, bool start = false, string? name = null)
+    private Node StartNode(TempDirectory dir, DeviceRole role, bool start = false, string? name = null, int? port = null)
     {
         var configuration = new ConfigurationManager(dir.Path);
         configuration.Load();
         configuration.Update(c =>
         {
             c.Role = role;
-            c.Port = _port;
+            c.Port = port ?? _port;
             c.DisplayName = name ?? (role == DeviceRole.Server ? "server" : "client");
         });
 

@@ -52,6 +52,10 @@ public sealed class ConnectionManager : IAsyncDisposable
     private string? _clientAddress;
     private SslStreamCertificateContext? _serverCertificateContext;
 
+    // Client: followed addresses that didn't lead to the paired server, and until when they're skipped (this session only).
+    private readonly Dictionary<string, DateTime> _ignoredFollow = new(StringComparer.Ordinal);
+    private static readonly TimeSpan FollowRetryAfterFailure = TimeSpan.FromMinutes(1);
+
     /// <param name="listenAddress">Server bind address. Defaults to all IPv4 interfaces.</param>
     public ConnectionManager(ConfigurationManager configuration, CertificateStore certificate, IPAddress? listenAddress = null)
     {
@@ -92,6 +96,9 @@ public sealed class ConnectionManager : IAsyncDisposable
                 return BuildStatus();
         }
     }
+
+    /// <summary>Client: the servers discovery hears now, so a server that moved can be followed (set by the app).</summary>
+    public Func<IReadOnlyList<DiscoveredServer>>? DiscoveredServers { get; set; }
 
     internal CertificateStore Certificate { get; }
 
@@ -162,6 +169,40 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// or the computer woke up). Does nothing otherwise. Safe from any thread.
     /// </summary>
     public void RetryNow()
+    {
+        Wake();
+    }
+
+    /// <summary>
+    /// Client: discovery heard the servers change. If the saved server stopped answering and is now heard at
+    /// another address, cut the reconnect wait short so the loop follows it (dev-plan.md, Phase 14). Safe from any thread.
+    /// </summary>
+    public void OnServersHeard()
+    {
+        if (DecideFollow() is not null)
+            Wake();
+    }
+
+    private FollowTarget? DecideFollow()
+    {
+        if (DiscoveredServers is not { } servers)
+            return null;
+
+        ConnectionState state;
+        string? current;
+        string[] ignored;
+        lock (_sync)
+        {
+            state = _state;
+            current = _clientAddress;
+            var now = DateTime.UtcNow;
+            ignored = [.. _ignoredFollow.Where(p => p.Value > now).Select(p => p.Key)];
+        }
+
+        return ServerFollow.Decide(_configuration.Config, state, current, servers(), ignored);
+    }
+
+    private void Wake()
     {
         CancellationTokenSource wake;
         lock (_sync)
@@ -460,7 +501,10 @@ public sealed class ConnectionManager : IAsyncDisposable
             });
 
             if (config.Role == DeviceRole.Client && clientAddress is not null)
+            {
                 config.LastServerAddress = clientAddress;
+                config.LastServerDeviceId = peer.PeerDeviceId;
+            }
         });
 
         // For Wake-on-LAN later: its network card address, while it's reachable (off this thread: ARP may wait).
@@ -619,24 +663,47 @@ public sealed class ConnectionManager : IAsyncDisposable
             return;
         }
 
-        _clientAddress = address;
+        lock (_sync)
+            _clientAddress = address;
         var attempt = 0;
 
         while (!ct.IsCancellationRequested)
         {
+            // The saved server stopped answering and discovery hears it elsewhere: try there, as that server only.
+            var follow = DecideFollow();
+            var tryHost = host;
+            var tryPort = port;
+            if (follow is not null && TryParseEndpoint(follow.Address, port, out var followHost, out var followPort))
+            {
+                Log.Info($"The server moved to {follow.Address}; connecting there.");
+                (tryHost, tryPort) = (followHost, followPort);
+                lock (_sync)
+                    _clientAddress = follow.Address; // saved as the new address once it's Ready
+            }
+            else
+            {
+                follow = null;
+            }
+
             SetState(ConnectionState.Connecting, null);
             string failure;
+            PeerConnection? peer = null;
             try
             {
-                var ip = await ResolveAsync(host, ct);
+                var ip = await ResolveAsync(tryHost, ct);
                 if (!IsLanAddress(ip))
                 {
-                    SetState(ConnectionState.Disconnected, $"{ip} is not a local network address. Only LAN connections are allowed.");
-                    return;
+                    if (follow is null)
+                    {
+                        SetState(ConnectionState.Disconnected, $"{ip} is not a local network address. Only LAN connections are allowed.");
+                        return;
+                    }
+
+                    throw new SocketException((int)SocketError.AddressNotAvailable);
                 }
 
-                var tcp = await ConnectTcpAsync(ip, port, ct);
-                var peer = new PeerConnection(tcp, new IPEndPoint(ip, port), isServer: false, this);
+                var tcp = await ConnectTcpAsync(ip, tryPort, ct);
+                peer = new PeerConnection(tcp, new IPEndPoint(ip, tryPort), isServer: false, this, follow?.ServerId);
                 lock (_sync)
                     _active = peer;
 
@@ -644,7 +711,7 @@ public sealed class ConnectionManager : IAsyncDisposable
 
                 if (peer.WasReady)
                     attempt = 0;
-                if (peer.IsFatal)
+                if (peer.IsFatal && (follow is null || peer.WasReady))
                 {
                     SetState(ConnectionState.Disconnected, peer.CloseReason);
                     if (peer.IsVersionMismatch)
@@ -660,7 +727,27 @@ public sealed class ConnectionManager : IAsyncDisposable
             }
             catch (Exception ex) when (ex is SocketException or TimeoutException)
             {
-                failure = Describe(ex, host);
+                failure = Describe(ex, tryHost);
+            }
+
+            if (follow is not null)
+            {
+                if (peer is { WasReady: true })
+                {
+                    // It was the paired server: its new address is the saved one from now on.
+                    (host, port, address) = (tryHost, tryPort, follow.Address);
+                }
+                else
+                {
+                    // Not the paired server (anyone can announce its ID), or not reachable: back to the saved address.
+                    var identityFailed = peer is { IsFatal: true };
+                    Log.Info($"Following the server to {follow.Address} didn't work: {failure}");
+                    lock (_sync)
+                    {
+                        _ignoredFollow[follow.Address] = identityFailed ? DateTime.MaxValue : DateTime.UtcNow + FollowRetryAfterFailure;
+                        _clientAddress = address;
+                    }
+                }
             }
 
             if (ct.IsCancellationRequested)

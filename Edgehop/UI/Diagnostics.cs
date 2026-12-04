@@ -166,6 +166,7 @@ public static partial class Diagnostics
             yield return $"Now: {(paused ? "switching paused" : remote ? "the mouse and keyboard are on a client" : "the mouse and keyboard are here")}" +
                          (guardReason is null ? "" : $"; edges paused: {guardReason}");
             yield return Invariant($"Switch delay: {config.SwitchDelayMs} ms, corners: {config.CornerSize} px");
+            yield return $"Switch at the edges: {config.EdgeSwitchCondition}, volume and media keys stay here: {YesNo(config.MediaKeysStayHere)}";
             yield return $"Pause while a game holds the cursor: {YesNo(config.PauseWhenCursorConfined)}, while full screen: {YesNo(config.PauseInFullScreen)}";
             yield return $"Programs that never switch: {(config.NoSwitchApps.Count == 0 ? "none" : string.Join(", ", config.NoSwitchApps))}";
             yield return $"Caps Lock follows: {YesNo(config.SyncCapsLock)}, Num Lock follows: {YesNo(config.SyncNumLock)}";

@@ -1,6 +1,6 @@
 # Edgehop: Feature Proposals
 
-Status: 1–3 are done (Phase 9) and 5, 6 and 8 (Phase 10), both 2026-12-03; 4, 7 and 11 are done (Phase 11, 2026-12-04); 9 and 10 are done (Phase 13, 2026-12-04). 9–11 were added 2026-12-04. This document says what each feature is and why it's worth doing. The design and tasks are in [dev-plan.md](dev-plan.md), Phases 9–11 and 13. Features Edgehop already has (switch delay, corner dead zones, pause, clipboard text, latency, automatic updates) are not repeated here.
+Status: 1–3 are done (Phase 9) and 5, 6 and 8 (Phase 10), both 2026-12-03; 4, 7 and 11 are done (Phase 11, 2026-12-04); 9 and 10 are done (Phase 13, 2026-12-04); 12–14 are done (Phase 14, 2026-12-04). 9–11 and 12–14 were added 2026-12-04. This document says what each feature is and why it's worth doing. The design and tasks are in [dev-plan.md](dev-plan.md), Phases 9–11, 13 and 14. Features Edgehop already has (switch delay, corner dead zones, pause, clipboard text, latency, automatic updates) are not repeated here.
 
 | # | Feature | Value | Effort | Wire change | Phase |
 |---|---|---|---|---|---|
@@ -15,8 +15,11 @@ Status: 1–3 are done (Phase 9) and 5, 6 and 8 (Phase 10), both 2026-12-03; 4, 
 | 9 | Switch to a computer from the tray menu | Medium | Small | No | 13 (done) |
 | 10 | Copy diagnostics for support | Medium | Small | No | 13 (done) |
 | 11 | Caps Lock and Num Lock follow you to the client | Medium | Small | Yes, protocol v4 | 11 (done) |
+| 12 | Follow the server when its address changes | High | Small | No | 14 (done) |
+| 13 | Volume and media keys stay on the server (option) | Medium | Small | No | 14 (done) |
+| 14 | Switch at the edges only with a key held, or with a double push (option) | Medium | Small | No | 14 (done) |
 
-**Recommended order:** 1 and 2 first. Each is small, needs no wire change, and solves a problem that has already happened. 4 is the best security gain. 4, 7 and 11 all change the wire format, so they ship together in one protocol bump (Phase 11): every protocol bump means every PC has to update before they can connect again. 9 and 10 need no wire change, so Phase 13 can ship before or after Phase 11; 10 is the more useful of the two, because it shortens every support question.
+**Recommended order:** 1 and 2 first. Each is small, needs no wire change, and solves a problem that has already happened. 4 is the best security gain. 4, 7 and 11 all change the wire format, so they ship together in one protocol bump (Phase 11): every protocol bump means every PC has to update before they can connect again. 9 and 10 need no wire change, so Phase 13 can ship before or after Phase 11; 10 is the more useful of the two, because it shortens every support question. Of 12–14, 12 comes first: it fixes a connection that breaks silently.
 
 ## High value, small effort
 
@@ -56,6 +59,15 @@ The tray menu has only Open, Pause, Update and Exit. A **Switch to** submenu wou
 
 ### 11. Caps Lock and Num Lock follow you to the client
 This is a classic annoyance: Caps Lock is on on the server and off on the client, so the first word typed after a switch comes out in the wrong case. When control moves to a client, the server would send its lock-key state and the client would press the lock keys that differ. When control comes back, the server catches up with any lock key pressed while you were on a client. Each lock key can be turned off, because laptops with a keypad built into the letter keys need Num Lock left alone. This changes the `Enter` message, so it goes into the Phase 11 protocol bump.
+
+### 12. Follow the server when its address changes
+A client only ever reconnects to the address it saved. When the server's address changes (a new DHCP lease, or a laptop server moving from Wi-Fi to a cable), the client keeps retrying the old one forever. Meanwhile discovery already hears that same paired server at its new address, and the device list even shows it there, but nothing acts on it until someone clicks Connect. The client would follow it by itself: while it's failing to reach its server and discovery announces that server elsewhere, it connects there and saves the new address. The pinned certificate still decides who the server is, so a computer that only claims to be the server gets nowhere: the client never offers to pair with an address it followed, ignores that address from then on, and goes back to the saved one.
+
+### 13. Volume and media keys stay on the server (option)
+Every key goes to whichever computer has control, so while working on a client, the volume keys change the client's volume. When the speakers or headphones are on the server, that's the wrong computer. A server setting, "Volume and media keys always act on this computer", would keep volume, mute, play/pause, next, previous and stop local. Off by default, so nothing changes for anyone who doesn't turn it on.
+
+### 14. Switch at the edges only with a key held, or with a double push (option)
+The switch delay and corner dead zones already prevent most accidental switches, but someone who works near a screen edge (scroll bars, a docked toolbar, a maximized window's close button on a shared side) still crosses by accident. A server setting would choose when an edge switches: just push (as now), push while holding Ctrl, Alt or Shift, or push twice in quick succession. The hotkeys and the tray menu always switch.
 
 ## Reconsidered from "Not Planned" (dev-plan.md §9)
 

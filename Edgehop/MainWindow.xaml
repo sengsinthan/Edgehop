@@ -458,6 +458,30 @@
                         <!-- Server: games and full-screen programs -->
                         <StackPanel x:Name="GuardSettingsPanel">
                             <DockPanel Style="{StaticResource SettingRow}">
+                                <ComboBox x:Name="EdgeConditionBox" DockPanel.Dock="Right" Width="210" Margin="24,0,0,0" VerticalAlignment="Top"
+                                          AutomationProperties.Name="Switch at the screen edges" SelectionChanged="EdgeCondition_Changed">
+                                    <ComboBoxItem Content="With a push" />
+                                    <ComboBoxItem Content="With Ctrl held and a push" />
+                                    <ComboBoxItem Content="With Alt held and a push" />
+                                    <ComboBoxItem Content="With Shift held and a push" />
+                                    <ComboBoxItem Content="With two quick pushes" />
+                                </ComboBox>
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SettingTitle}" Text="Switch at the screen edges" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                               Text="If you cross by accident when you work near an edge, ask for a key or a second push. The hotkeys and the tray menu always switch." />
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <ToggleButton x:Name="MediaKeysHereCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Volume and media keys always act on this computer"
+                                              Checked="MediaKeys_Changed" Unchecked="MediaKeys_Changed" />
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SettingTitle}" Text="Volume and media keys always act on this computer" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                               Text="For when the speakers or headphones are on this computer: mute, volume, play/pause, next, previous and stop." />
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Style="{StaticResource SettingRow}">
                                 <ToggleButton x:Name="PauseWhenConfinedCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Pause while a game holds the cursor"
                                               Checked="Guard_Changed" Unchecked="Guard_Changed" />
                                 <TextBlock Style="{StaticResource SettingTitle}" Text="Don't switch at the screen edges while a game holds the cursor" />

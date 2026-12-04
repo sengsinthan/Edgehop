@@ -87,6 +87,8 @@ public sealed unsafe class InputCapture : IDisposable
     private ScreenRect[] _targetMonitors = [];
     private int _cornerSize;
     private readonly EdgeDwell _dwell = new(AppConfig.DefaultSwitchDelayMs);
+    private readonly EdgeSwitchGate _gate = new();       // a key held or a double push, if the settings ask for one
+    private bool _mediaKeysHere;                         // volume and media keys stay on this computer while remote
     private readonly Func<Guid, ScreenRect[]?> _screensOf; // cached: no allocation per mouse event
     private ScreenEdge _pushEdge;
     private ScreenEdge _switchEdge;
@@ -271,7 +273,7 @@ public sealed unsafe class InputCapture : IDisposable
                         continue;
                     case WM_APP_GUARD:
                         _guardBlocked = _requestedGuard;
-                        _dwell.Reset();
+                        ResetPush();
                         continue;
                     case WM_APP_EDGE:
                         CrossEdge();
@@ -332,7 +334,9 @@ public sealed unsafe class InputCapture : IDisposable
         _links = [.. config.Layout];
         _cornerSize = config.CornerSize;
         _dwell.DelayMs = config.SwitchDelayMs;
-        _dwell.Reset();
+        _gate.Condition = config.EdgeSwitchCondition;
+        _mediaKeysHere = config.MediaKeysStayHere;
+        ResetPush();
         _syncedLocks = (config.SyncCapsLock ? LockKeys.CapsLock : LockKeys.None) | (config.SyncNumLock ? LockKeys.NumLock : LockKeys.None);
         _localMonitors = [.. ScreenManager.GetMonitors()];
         if (_remote)
@@ -377,7 +381,7 @@ public sealed unsafe class InputCapture : IDisposable
             return;
 
         _paused = paused;
-        _dwell.Reset();
+        ResetPush();
         if (paused)
             LeaveRemote(LeaveReason.Paused);
 
@@ -489,7 +493,7 @@ public sealed unsafe class InputCapture : IDisposable
         ApplySpeeds(target);
         _remoteButtons = 0;
         _remote = true;
-        _dwell.Reset();
+        ResetPush();
 
         Log.Info($"Control moved to {_targetName} at {cursor.X},{cursor.Y} ({how}).");
         ModeChanged?.Invoke(true);
@@ -526,12 +530,12 @@ public sealed unsafe class InputCapture : IDisposable
         _locks.Seed(LockKeyTracker.ReadCurrent()); // lock keys pressed on the secure screen weren't seen
         _localButtons = 0;
         _suppressKeyUp = 0;
-        _dwell.Reset();
+        ResetPush();
     }
 
     private void StartStaleGuard()
     {
-        _dwell.Reset();
+        ResetPush();
         _switchTime = GetTickCount();
         _staleGuard = true;
     }
@@ -748,7 +752,9 @@ public sealed unsafe class InputCapture : IDisposable
             return true;
         }
 
-        var target = down ? _router.Down(vk, _remote) : _router.Up(vk, _remote);
+        // Volume and media keys can stay here (the speakers are on this computer); their release still follows their press.
+        var remote = _remote && !(_mediaKeysHere && KeyRouter.IsMediaKey(vk));
+        var target = down ? _router.Down(vk, remote) : _router.Up(vk, remote);
         if (target == KeyTarget.Local)
             return false;
 
@@ -827,7 +833,7 @@ public sealed unsafe class InputCapture : IDisposable
     {
         if (_localButtons != 0 || _paused || _guardBlocked)
         {
-            _dwell.Reset(); // no switching while dragging, paused, or with a game in front
+            ResetPush(); // no switching while dragging, paused, or with a game in front
             return false;
         }
 
@@ -866,7 +872,7 @@ public sealed unsafe class InputCapture : IDisposable
 
         if (_remoteButtons != 0)
         {
-            _dwell.Reset();
+            ResetPush();
             return;
         }
 
@@ -875,16 +881,36 @@ public sealed unsafe class InputCapture : IDisposable
             RequestEdgeCrossing(link);
     }
 
-    /// <summary>The dwell timer, restarted when the push moves to a different edge.</summary>
+    /// <summary>
+    /// The dwell timer, restarted when the push moves to a different edge, then the switch condition: a push
+    /// counts only while its key is held (tracked here, so it works while keys are suppressed too), or the
+    /// gate waits for a second push.
+    /// </summary>
     private bool DwellOn(EdgeContact contact, ScreenEdge edge, uint time)
     {
         if (contact != EdgeContact.None && edge != _pushEdge)
         {
-            _dwell.Reset();
+            ResetPush();
             _pushEdge = edge;
         }
 
-        return _dwell.Update(contact, time);
+        if (contact == EdgeContact.Pushing && !_gate.KeyAllows(
+                (_modifiers & (ModLeftCtrl | ModRightCtrl)) != 0,
+                (_modifiers & (ModLeftAlt | ModRightAlt)) != 0,
+                (_modifiers & (ModLeftShift | ModRightShift)) != 0))
+        {
+            _dwell.Reset();
+            return false;
+        }
+
+        return _gate.Pass(_dwell.Update(contact, time), contact, edge, time);
+    }
+
+    /// <summary>Forgets a push in progress, and a first push of a double push.</summary>
+    private void ResetPush()
+    {
+        _dwell.Reset();
+        _gate.Reset();
     }
 
     private void RequestEdgeCrossing(LayoutLink link)

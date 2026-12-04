@@ -25,6 +25,9 @@ public sealed class AppConfig
     /// <summary>Client only: the server address last connected to successfully (host or host:port).</summary>
     public string? LastServerAddress { get; set; }
 
+    /// <summary>Client: the server it last connected to, so it can follow that server to a new address (discovery).</summary>
+    public Guid? LastServerDeviceId { get; set; }
+
     /// <summary>Replaced on every change, never changed in place: the UI enumerates it without a lock.</summary>
     public List<PairedDevice> PairedDevices { get; set; } = [];
 
@@ -83,6 +86,12 @@ public sealed class AppConfig
 
     /// <summary>The highest Ctrl+Alt+Shift+digit hotkey: one per client a server can have.</summary>
     public const int MaxHotkeyNumber = 8;
+
+    /// <summary>Server: when a push against a switch edge moves control (a key held, or two pushes). The hotkeys and the tray always switch.</summary>
+    public EdgeSwitchCondition EdgeSwitchCondition { get; set; } = EdgeSwitchCondition.Push;
+
+    /// <summary>Server: volume, mute and media keys act on this computer even while a client has control (where the speakers are).</summary>
+    public bool MediaKeysStayHere { get; set; }
 
     /// <summary>Server: no switching at the screen edges while the program in front confines the cursor (what games do).</summary>
     public bool PauseWhenCursorConfined { get; set; } = true;
