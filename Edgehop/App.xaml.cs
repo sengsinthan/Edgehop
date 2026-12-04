@@ -115,7 +115,9 @@ public partial class App : Application
         MainWindow = _window;
         _clipboard.Notice += _window.ShowNotice;
 
-        _tray = new TrayIcon(ShowWindow, paused => _capture?.SetPaused(paused), ExitApplication);
+        _tray = new TrayIcon(ShowWindow, paused => _capture?.SetPaused(paused), ExitApplication,
+            () => TrayIcon.BuildSwitchItems(configuration.Config, _connections.GetReachableClients()),
+            number => _capture?.JumpTo(number));
         _window.HiddenToTray += () => _tray?.ShowBalloon("Edgehop is still running",
             "It keeps sharing the mouse and keyboard from here. Right-click the icon to exit.");
         _connections.StatusChanged += _ => Dispatcher.InvokeAsync(UpdateTray);

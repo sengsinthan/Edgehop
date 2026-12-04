@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using Edgehop.Config;
 using Edgehop.Network;
 using Forms = System.Windows.Forms;
 
@@ -15,27 +17,34 @@ public enum TrayState
     Paused,    // amber: switching paused (server)
 }
 
+/// <summary>One entry of the tray's Switch to menu: computer <see cref="Number"/>, greyed out while it can't take control.</summary>
+public sealed record TraySwitchItem(int Number, string Text, string? Shortcut, bool Enabled);
+
 /// <summary>
 /// The notification-area icon: its colour shows the state, double-click opens the window, the menu
-/// has Open, Pause switching (server), a newer version when one is out, and Exit. Closing the window
-/// only hides it; Exit quits.
+/// has Open, Switch to (server), Pause switching (server), a newer version when one is out, and Exit.
+/// Closing the window only hides it; Exit quits.
 /// </summary>
 public sealed partial class TrayIcon : IDisposable
 {
     private const int MaxTooltipLength = 127; // NotifyIcon.Text limit
 
     private readonly Forms.NotifyIcon _icon;
+    private readonly Forms.ToolStripMenuItem _switchItem;
     private readonly Forms.ToolStripMenuItem _pauseItem;
     private readonly Forms.ToolStripMenuItem _updateItem;
     private readonly Dictionary<TrayState, Icon> _icons;
     private readonly Action<bool> _setPaused;
     private Action? _balloonClicked;
 
-    public TrayIcon(Action open, Action<bool> setPaused, Action exit)
+    /// <param name="switchItems">The Switch to entries, read each time the menu opens (empty hides it).</param>
+    /// <param name="switchTo">Moves control to the computer with that number, like Ctrl+Alt+Shift+N.</param>
+    public TrayIcon(Action open, Action<bool> setPaused, Action exit, Func<IReadOnlyList<TraySwitchItem>> switchItems, Action<int> switchTo)
     {
         _setPaused = setPaused;
         _icons = Enum.GetValues<TrayState>().ToDictionary(s => s, CreateIcon);
 
+        _switchItem = new Forms.ToolStripMenuItem("Switch to") { Visible = false };
         _pauseItem = new Forms.ToolStripMenuItem("Pause switching (Ctrl+Alt+Shift+S)");
         _pauseItem.Click += (_, _) => _setPaused(!_pauseItem.Checked);
         _updateItem = new Forms.ToolStripMenuItem { Visible = false };
@@ -46,7 +55,10 @@ public sealed partial class TrayIcon : IDisposable
         openItem.Click += (_, _) => open();
         var exitItem = new Forms.ToolStripMenuItem("Exit");
         exitItem.Click += (_, _) => exit();
-        menu.Items.AddRange([openItem, _pauseItem, _updateItem, new Forms.ToolStripSeparator(), exitItem]);
+        menu.Items.AddRange([openItem, _switchItem, _pauseItem, _updateItem, new Forms.ToolStripSeparator(), exitItem]);
+
+        // Built when the menu opens, so computers coming and going are always current.
+        menu.Opening += (_, _) => FillSwitchMenu(switchItems(), switchTo);
 
         _icon = new Forms.NotifyIcon
         {
@@ -89,6 +101,46 @@ public sealed partial class TrayIcon : IDisposable
     {
         _updateItem.Visible = version is not null;
         _updateItem.Text = version is null ? "" : $"Edgehop {version} is available…";
+    }
+
+    private void FillSwitchMenu(IReadOnlyList<TraySwitchItem> items, Action<int> switchTo)
+    {
+        foreach (Forms.ToolStripItem old in _switchItem.DropDownItems)
+            old.Dispose();
+        _switchItem.DropDownItems.Clear();
+
+        foreach (var item in items)
+        {
+            var number = item.Number;
+            var entry = new Forms.ToolStripMenuItem(item.Text) { Enabled = item.Enabled, ShortcutKeyDisplayString = item.Shortcut };
+            entry.Click += (_, _) => switchTo(number);
+            _switchItem.DropDownItems.Add(entry);
+        }
+
+        _switchItem.Visible = items.Count > 0;
+    }
+
+    /// <summary>
+    /// Server: one entry per paired computer, numbered like the device list and Ctrl+Alt+Shift+1…8
+    /// (<see cref="AppConfig.NumberedClients"/>). A computer that can't take control now is greyed out.
+    /// Client: none (it has no hooks, so it can't move control).
+    /// </summary>
+    internal static IReadOnlyList<TraySwitchItem> BuildSwitchItems(AppConfig config, IReadOnlyCollection<Guid> reachable)
+    {
+        if (config.Role != DeviceRole.Server)
+            return [];
+
+        return config.NumberedClients().Select((device, index) =>
+        {
+            var number = index + 1;
+            var online = reachable.Contains(device.DeviceId);
+            var name = device.Name.Replace("&", "&&", StringComparison.Ordinal); // & marks a shortcut letter in menus
+            return new TraySwitchItem(
+                number,
+                string.Create(CultureInfo.InvariantCulture, $"{number}  {name}{(online ? "" : " (offline)")}"),
+                number <= AppConfig.MaxHotkeyNumber ? string.Create(CultureInfo.InvariantCulture, $"Ctrl+Alt+Shift+{number}") : null,
+                online);
+        }).ToList();
     }
 
     public void Dispose()
