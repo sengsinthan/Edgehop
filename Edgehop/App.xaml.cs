@@ -101,6 +101,7 @@ public partial class App : Application
         // Server: take control back when the link drops or the session locks.
         _connections.InputReceived += _injector.Handle;
         _connections.PeerDisconnected += OnPeerDisconnected;
+        _connections.SessionLockReceived += OnServerLocked;
         _connections.PeerReady += _ => _capture?.Refresh(); // a new client may have been placed in the layout
         _connections.ScreensReceived += _ => _capture?.Refresh(); // the client in control may have new monitors
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -372,6 +373,29 @@ public partial class App : Application
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
             _capture?.ForceLocal(LeaveReason.SessionLocked);
+
+        // Clients whose user turned on "Lock with the server" lock too. Unlocking never travels.
+        if (e.Reason == SessionSwitchReason.SessionLock)
+            _connections?.SendSessionLock();
+    }
+
+    /// <summary>Client, on a network thread: the server locked. Lock here too if this computer's user opted in.</summary>
+    private void OnServerLocked()
+    {
+        if (_configuration?.Config is not { Role: DeviceRole.Client } config)
+            return;
+
+        if (!config.LockWithServer)
+        {
+            Log.Info("The server locked; this computer stays unlocked (\"Lock with the server\" is off).");
+            return;
+        }
+
+        _injector?.ReleaseAll(); // nothing may stay held behind the lock screen
+        if (NativeMethods.LockWorkStation())
+            Log.Info("The server locked: locked this computer too.");
+        else
+            Log.Warn($"Locking this computer failed (error {Marshal.GetLastPInvokeError()}).");
     }
 
     /// <summary>

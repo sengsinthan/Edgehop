@@ -321,10 +321,10 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         var (server, client) = await PairAndConnectAsync();
         var serverId = server.Configuration.Config.DeviceId;
         var clientId = client.Configuration.Config.DeviceId;
-        var atClient = new TaskCompletionSource<(Guid, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var atServer = new TaskCompletionSource<(Guid, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.Connections.ClipboardReceived += (from, text) => atClient.TrySetResult((from, text));
-        server.Connections.ClipboardReceived += (from, text) => atServer.TrySetResult((from, text));
+        var atClient = new TaskCompletionSource<(Guid, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var atServer = new TaskCompletionSource<(Guid, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (from, content) => atClient.TrySetResult((from, content.GetText()));
+        server.Connections.ClipboardReceived += (from, content) => atServer.TrySetResult((from, content.GetText()));
 
         server.Connections.SendClipboard("from the server");
         client.Connections.SendClipboard("from the client ✓");
@@ -334,26 +334,74 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Clipboard_1MB_ArrivesWhole_AndInputBehindItStillFlows()
+    public async Task Clipboard_1MBText_ArrivesWhole()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var text = string.Concat(Enumerable.Repeat("é", Protocol.MaxClipboardTextBytes / 2)); // exactly 1 MB of UTF-8
+        var gotText = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (_, content) => gotText.TrySetResult(content.GetText());
+
+        server.Connections.SendClipboard(text);
+
+        Assert.Equal(text, await gotText.Task.WaitAsync(WaitTimeout));
+    }
+
+    [Fact]
+    public async Task Clipboard_8MBImage_InputQueuedBehindItArrivesFirst()
     {
         var (server, client) = await PairAndConnectAsync();
         var clientId = client.Configuration.Config.DeviceId;
         await WaitFor(server, _ => server.Connections.IsClientReachable(clientId));
-        var text = string.Concat(Enumerable.Repeat("ab€", Protocol.MaxClipboardBytes / 5)); // just under 1 MB of UTF-8
-        var gotText = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var gotLeave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.Connections.ClipboardReceived += (_, t) => gotText.TrySetResult(t);
+        var image = new byte[Protocol.MaxClipboardImageBytes];
+        new Random(42).NextBytes(image);
+
+        var order = new List<string>();
+        var gotImage = new TaskCompletionSource<ClipboardContent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (_, content) =>
+        {
+            lock (order)
+                order.Add("image");
+            gotImage.TrySetResult(content);
+        };
         client.Connections.InputReceived += m =>
         {
-            if (m is LeaveMessage)
-                gotLeave.TrySetResult();
+            lock (order)
+                order.Add(m.Type.ToString());
         };
 
-        server.Connections.SendClipboard(text);
-        server.Connections.TrySendInput(clientId, new LeaveMessage());
+        server.Connections.SendClipboard(new ClipboardContent(ClipboardFormat.Png, image));
+        Assert.True(server.Connections.TrySendInput(clientId, new MouseMoveMessage(5, 5)));
+        Assert.True(server.Connections.TrySendInput(clientId, new LeaveMessage()));
 
-        Assert.Equal(text, await gotText.Task.WaitAsync(WaitTimeout));
-        await gotLeave.Task.WaitAsync(WaitTimeout);
+        var received = await gotImage.Task.WaitAsync(WaitTimeout);
+        Assert.Equal(ClipboardFormat.Png, received.Format);
+        Assert.Equal(image, received.Data);
+        lock (order)
+            Assert.Equal(["MouseMove", "Leave", "image"], order); // the input went out between the first pieces
+        Assert.Equal(ConnectionState.Connected, client.Connections.Status.State);
+    }
+
+    [Fact]
+    public async Task Clipboard_NewerCopy_ReplacesOneStillBeingSent()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var received = new List<ClipboardContent>();
+        var gotText = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.ClipboardReceived += (_, content) =>
+        {
+            lock (received)
+                received.Add(content);
+            if (content.Format == ClipboardFormat.Text)
+                gotText.TrySetResult();
+        };
+
+        server.Connections.SendClipboard(new ClipboardContent(ClipboardFormat.Png, new byte[Protocol.MaxClipboardImageBytes]));
+        server.Connections.SendClipboard("newer");
+
+        await gotText.Task.WaitAsync(WaitTimeout);
+        await Task.Delay(300); // nothing more arrives: the image was dropped, not finished later
+        lock (received)
+            Assert.Equal("newer", Assert.Single(received).GetText());
         Assert.Equal(ConnectionState.Connected, client.Connections.Status.State);
     }
 
@@ -363,16 +411,61 @@ public sealed class LoopbackConnectionTests : IAsyncLifetime
         var (server, first) = await PairAndConnectAsync();
         var second = await PairAnotherClientAsync(server, _secondClientDir, "second");
         await WaitFor(server, s => s.ConnectedPeers.Count == 2);
-        var firstGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondGot = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        first.Connections.ClipboardReceived += (_, t) => firstGot.TrySetResult(t);
-        second.Connections.ClipboardReceived += (_, t) => secondGot.TrySetResult(t);
+        var firstGot = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGot = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.Connections.ClipboardReceived += (_, content) => firstGot.TrySetResult(content.GetText());
+        second.Connections.ClipboardReceived += (_, content) => secondGot.TrySetResult(content.GetText());
 
         server.Connections.SendClipboard("relayed", except: first.Configuration.Config.DeviceId);
+        Assert.Equal("relayed", await secondGot.Task.WaitAsync(WaitTimeout));
         server.Connections.SendClipboard("to all");
 
-        Assert.Equal("relayed", await secondGot.Task.WaitAsync(WaitTimeout));
         Assert.Equal("to all", await firstGot.Task.WaitAsync(WaitTimeout)); // the first text never reached it
+    }
+
+    // ---- Phase 11: protocol v4 ----
+
+    [Fact]
+    public async Task SessionLock_ReachesTheClient()
+    {
+        var (server, client) = await PairAndConnectAsync();
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connections.SessionLockReceived += () => locked.TrySetResult();
+
+        server.Connections.SendSessionLock();
+
+        await locked.Task.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task Version3Peer_IsRejectedWithVersion()
+    {
+        var server = StartNode(_serverDir, DeviceRole.Server);
+        await WaitFor(server, s => s.State == ConnectionState.Listening);
+        using var certificate = CertificateStore.LoadOrCreate(_clientDir.Path, "old client");
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, _port);
+        await using var ssl = new System.Net.Security.SslStream(tcp.GetStream());
+        await ssl.AuthenticateAsClientAsync(new System.Net.Security.SslClientAuthenticationOptions
+        {
+            TargetHost = "Edgehop",
+            LocalCertificateSelectionCallback = (_, _, _, _, _) => certificate.Certificate,
+            RemoteCertificateValidationCallback = (_, _, _, _) => true,
+        });
+
+        // A version 3 Hello: version, device ID, role, pinned, name (the same layout v4 uses).
+        var frame = new byte[Protocol.MaxMessageSize];
+        var written = Protocol.Write(new HelloMessage(3, Guid.NewGuid(), DeviceRole.Client, false, "old"), frame);
+        await ssl.WriteAsync(frame.AsMemory(0, written));
+
+        var header = new byte[Protocol.FrameHeaderSize];
+        await ssl.ReadExactlyAsync(header).AsTask().WaitAsync(WaitTimeout);
+        var body = new byte[Protocol.ReadLength(header)];
+        body[0] = header[Protocol.HeaderSize];
+        await ssl.ReadExactlyAsync(body.AsMemory(1)).AsTask().WaitAsync(WaitTimeout);
+
+        Assert.Equal(new RejectMessage(RejectReason.Version), Protocol.Read(body));
     }
 
     [Fact]

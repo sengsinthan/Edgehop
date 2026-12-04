@@ -76,6 +76,8 @@ public sealed unsafe class InputCapture : IDisposable
     private uint _suppressKeyUp;
     private int _modifiers;
     private readonly KeyRouter _router = new();
+    private readonly LockKeyTracker _locks = new(); // Caps/Num Lock as the user last set them, here or on a client
+    private LockKeys _syncedLocks;                   // the lock keys that follow control (settings)
     private Exception? _fault;
 
     // Edge switching (hook thread). Layout, settings and monitors are copied in by LoadSettings.
@@ -216,6 +218,7 @@ public sealed unsafe class InputCapture : IDisposable
 
         _router.Reset();
         InitializeModifiers();
+        _locks.Seed(LockKeyTracker.ReadCurrent());
         LoadSettings();
         _guardBlocked = _requestedGuard;
         s_current = this;
@@ -320,6 +323,7 @@ public sealed unsafe class InputCapture : IDisposable
         _cornerSize = config.CornerSize;
         _dwell.DelayMs = config.SwitchDelayMs;
         _dwell.Reset();
+        _syncedLocks = (config.SyncCapsLock ? LockKeys.CapsLock : LockKeys.None) | (config.SyncNumLock ? LockKeys.NumLock : LockKeys.None);
         _localMonitors = [.. ScreenManager.GetMonitors()];
         if (_remote)
             ApplySpeeds(_target); // the speeds may have changed while this client has control
@@ -448,7 +452,7 @@ public sealed unsafe class InputCapture : IDisposable
         }
 
         var cursor = new VirtualCursor(screens, x, y);
-        if (!_connections.TrySendInput(target, new EnterMessage(cursor.X, cursor.Y)))
+        if (!_connections.TrySendInput(target, new EnterMessage(cursor.X, cursor.Y, _locks.State, _syncedLocks)))
         {
             Notify($"{_connections.GetClientName(target) ?? "The client"} is not ready.");
             return;
@@ -509,6 +513,7 @@ public sealed unsafe class InputCapture : IDisposable
         LeaveRemote(LeaveReason.SecureDesktop);
         _router.Reset();
         InitializeModifiers();
+        _locks.Seed(LockKeyTracker.ReadCurrent()); // lock keys pressed on the secure screen weren't seen
         _localButtons = 0;
         _suppressKeyUp = 0;
         _dwell.Reset();
@@ -551,8 +556,9 @@ public sealed unsafe class InputCapture : IDisposable
         _remoteButtons = 0;
         _localButtons = 0;
         StartStaleGuard();
+        var toggled = CatchUpLockKeys(reason);
 
-        Log.Info($"Control returned to this computer ({reason}).");
+        Log.Info($"Control returned to this computer ({reason}){(toggled == LockKeys.None ? "" : $"; toggled {toggled} to match")}.");
         ModeChanged?.Invoke(false);
 
         switch (reason)
@@ -573,6 +579,24 @@ public sealed unsafe class InputCapture : IDisposable
                 Notify("Windows showed a secure screen (Ctrl+Alt+Del, UAC or lock): control returned to this computer.");
                 break;
         }
+    }
+
+    /// <summary>
+    /// Lock keys pressed on a client went there, not here: tap them here so this computer matches.
+    /// Not when the session locked, the computer is going to sleep or a secure screen is up (nothing can
+    /// be injected then); the tracker takes this computer's state instead, and the next Enter syncs the client.
+    /// </summary>
+    private LockKeys CatchUpLockKeys(LeaveReason reason)
+    {
+        var actual = LockKeyTracker.ReadCurrent();
+        var synced = reason is LeaveReason.SessionLocked or LeaveReason.Suspended or LeaveReason.SecureDesktop or LeaveReason.Stopped
+            ? LockKeys.None
+            : _syncedLocks;
+
+        var taps = LockKeyTracker.TapsNeeded(actual, _locks.State, synced);
+        InputInjector.TapLockKeys(taps); // injected, so our own hook ignores it
+        _locks.Adopt(actual, LockKeys.All & ~synced);
+        return taps;
     }
 
     private void Notify(string message)
@@ -691,6 +715,7 @@ public sealed unsafe class InputCapture : IDisposable
 
         var down = message is WM_KEYDOWN or WM_SYSKEYDOWN;
         var vk = info->vkCode;
+        _locks.OnKey(vk, down); // a bit flip: here or on the client, the lock key toggles
 
         // Track modifiers ourselves: while remote they're suppressed, so Windows' own key state
         // (GetAsyncKeyState) never sees them and the hotkeys, including the emergency one, would stop working.
