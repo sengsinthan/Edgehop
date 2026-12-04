@@ -78,6 +78,8 @@ internal static unsafe partial class NativeMethods
     public const int VK_RCONTROL = 0xA3;
     public const int VK_LMENU = 0xA4;
     public const int VK_RMENU = 0xA5;
+    public const int VK_VOLUME_MUTE = 0xAD;       // 0xAD..0xB3: mute, volume down and up, next, previous, stop, play/pause
+    public const int VK_MEDIA_PLAY_PAUSE = 0xB3;
 
     /// <summary>
     /// Unassigned virtual key, tapped while modifiers are held so that releasing them doesn't

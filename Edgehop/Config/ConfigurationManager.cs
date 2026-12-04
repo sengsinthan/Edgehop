@@ -82,6 +82,12 @@ public sealed partial class ConfigurationManager
                 changed = true;
             }
 
+            if (!Enum.IsDefined(config.EdgeSwitchCondition))
+            {
+                config.EdgeSwitchCondition = EdgeSwitchCondition.Push;
+                changed = true;
+            }
+
             if (config.SwitchDelayMs is < 0 or > AppConfig.MaxSwitchDelayMs)
             {
                 Log.Warn($"Invalid switch delay {config.SwitchDelayMs} ms in config, using {AppConfig.DefaultSwitchDelayMs}.");

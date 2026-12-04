@@ -56,13 +56,21 @@ public sealed class PeerConnection
     private bool _remoteConfirmed;
     private bool _pairingCompleted;
 
-    public PeerConnection(TcpClient tcp, IPEndPoint remoteEndPoint, bool isServer, ConnectionManager owner)
+    /// <param name="requiredServer">
+    /// Client, at an address discovery announced: only this paired server, by its pinned certificate, is
+    /// accepted. Anything else is closed without ever offering to pair (anyone can announce a device ID).
+    /// </param>
+    public PeerConnection(TcpClient tcp, IPEndPoint remoteEndPoint, bool isServer, ConnectionManager owner, Guid? requiredServer = null)
     {
         _tcp = tcp;
         RemoteEndPoint = remoteEndPoint;
         _isServer = isServer;
         _owner = owner;
+        RequiredServer = requiredServer;
     }
+
+    /// <summary>Client: the paired server this connection must reach (a followed address), or null for any paired one.</summary>
+    public Guid? RequiredServer { get; }
 
     /// <summary>Raised (on an I/O thread) when state, pairing confirmation or latency changes.</summary>
     public event Action<PeerConnection>? Changed;
@@ -336,6 +344,14 @@ public sealed class PeerConnection
         var pinned = pin is not null;
         var localRole = _isServer ? DeviceRole.Server : DeviceRole.Client;
 
+        // A followed address (discovery, unauthenticated) must present the paired server's certificate
+        // before this computer says anything about itself.
+        if (RequiredServer is { } requiredServer && pin?.DeviceId != requiredServer)
+        {
+            Close($"{RemoteEndPoint} claimed to be the paired server, but its certificate doesn't match.", RejectReason.NotPaired, fatal: true);
+            return;
+        }
+
         if (!_isServer)
             Send(new HelloMessage(Protocol.Version, config.DeviceId, localRole, pinned, config.DisplayName));
 
@@ -376,6 +392,12 @@ public sealed class PeerConnection
         {
             Close($"{PeerName} sent a device ID that doesn't match its pairing. Unpair it and pair again.",
                 RejectReason.NotPaired, fatal: true);
+            return;
+        }
+
+        if (RequiredServer is { } required && !(bothPinned && pin!.DeviceId == required))
+        {
+            Close($"{RemoteEndPoint} claimed to be the paired server, but its certificate doesn't match.", RejectReason.NotPaired, fatal: true);
             return;
         }
 

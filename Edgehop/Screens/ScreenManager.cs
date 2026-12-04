@@ -378,6 +378,92 @@ public sealed class EdgeDwell(int delayMs)
     public void Reset() => _active = false;
 }
 
+/// <summary>When a push against a switch edge moves control (server setting, dev-plan.md Phase 14).</summary>
+public enum EdgeSwitchCondition : byte
+{
+    /// <summary>A push as long as the switch delay (as before 1.7.0).</summary>
+    Push,
+    PushWithCtrl,
+    PushWithAlt,
+    PushWithShift,
+
+    /// <summary>Two pushes on the same edge, the second starting soon after the first.</summary>
+    DoublePush,
+}
+
+/// <summary>
+/// Applies <see cref="EdgeSwitchCondition"/> on top of <see cref="EdgeDwell"/>. With a key: the push counts
+/// only while the key is held (the caller resets the dwell otherwise). Double push: the first completed dwell
+/// arms the gate instead of switching; a second push on the same edge that starts within
+/// <see cref="DoublePushWindowMs"/> of the first one's end switches when its dwell completes. Another edge,
+/// a reset (drag, mode change) or a slow second push disarms it. Hook-thread only; allocation-free.
+/// </summary>
+public sealed class EdgeSwitchGate
+{
+    public const uint DoublePushWindowMs = 600;
+
+    private bool _armed;
+    private uint _armedAt;      // when the first push last completed a dwell
+    private ScreenEdge _edge;
+    private bool _released;     // the first push ended (not pushing any more)
+    private bool _secondStarted;
+    private uint _secondStart;
+
+    public EdgeSwitchCondition Condition { get; set; }
+
+    /// <summary>The key the condition needs, if any, is held (always true for Push and DoublePush).</summary>
+    public bool KeyAllows(bool ctrl, bool alt, bool shift) => Condition switch
+    {
+        EdgeSwitchCondition.PushWithCtrl => ctrl,
+        EdgeSwitchCondition.PushWithAlt => alt,
+        EdgeSwitchCondition.PushWithShift => shift,
+        _ => true,
+    };
+
+    /// <summary>Feeds one mouse event after the dwell; <paramref name="dwellDone"/> is what <see cref="EdgeDwell.Update"/> returned.</summary>
+    public bool Pass(bool dwellDone, EdgeContact contact, ScreenEdge edge, uint timeMs)
+    {
+        if (Condition != EdgeSwitchCondition.DoublePush)
+            return dwellDone;
+
+        if (contact != EdgeContact.Pushing)
+        {
+            if (_armed)
+                _released = true;
+            return false;
+        }
+
+        if (_armed && _released && !_secondStarted)
+        {
+            _secondStarted = true;
+            _secondStart = timeMs;
+        }
+
+        if (!dwellDone)
+            return false;
+
+        if (_armed && _secondStarted && edge == _edge && _secondStart - _armedAt <= DoublePushWindowMs)
+        {
+            Reset();
+            return true;
+        }
+
+        _armed = true;
+        _armedAt = timeMs;
+        _edge = edge;
+        _released = false;
+        _secondStarted = false;
+        return false;
+    }
+
+    public void Reset()
+    {
+        _armed = false;
+        _released = false;
+        _secondStarted = false;
+    }
+}
+
 /// <summary>
 /// Scales mouse or wheel deltas by a per-client factor (dev-plan.md, Phase 10). The fraction left over is carried
 /// to the next event, so slow movements aren't lost at speeds below 1 and add up exactly at any speed; a change of

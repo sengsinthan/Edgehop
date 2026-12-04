@@ -23,6 +23,9 @@ public sealed class KeyRouter
 {
     private readonly KeyTarget[] _held = new KeyTarget[256];
 
+    /// <summary>Volume mute, down and up, next and previous track, stop, play/pause (VK 0xAD–0xB3).</summary>
+    public static bool IsMediaKey(uint vk) => vk is >= NativeMethods.VK_VOLUME_MUTE and <= NativeMethods.VK_MEDIA_PLAY_PAUSE;
+
     public KeyTarget Down(uint vk, bool remote)
     {
         if (vk > 255)

@@ -54,8 +54,9 @@ public partial class MainWindow : Window
         ServerRoleRadio.IsChecked = config.Role == DeviceRole.Server;
         ClientRoleRadio.IsChecked = config.Role == DeviceRole.Client;
         ServerAddressBox.Text = config.LastServerAddress ?? "";
-        EdgeHintText.Text = string.Create(CultureInfo.InvariantCulture,
-            $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
+        EdgeHintText.Text = EdgeHint(config);
+        EdgeConditionBox.SelectedIndex = (int)config.EdgeSwitchCondition;
+        MediaKeysHereCheck.IsChecked = config.MediaKeysStayHere;
 
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
         ShareClipboardImagesCheck.IsChecked = config.ShareClipboardImages;
@@ -274,6 +275,11 @@ public partial class MainWindow : Window
         ServerPanel.Visibility = AddComputerPanel.Visibility = ShortcutsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
         ClientPanel.Visibility = isServer ? Visibility.Collapsed : Visibility.Visible;
 
+        // Client: show where it connected, also after following the server to a new address.
+        if (!isServer && status.State == ConnectionState.Connected && !ServerAddressBox.IsKeyboardFocusWithin
+            && _configuration.Config.LastServerAddress is { } connectedTo)
+            ServerAddressBox.Text = connectedTo;
+
         var (text, color) = status.State switch
         {
             ConnectionState.Connected => ($"Connected to {status.PeerName}{FormatLatency(status.LatencyMs)}", QualityBrush(status.LatencyMs)),
@@ -425,6 +431,42 @@ public partial class MainWindow : Window
         ShowNotice(error ?? $"Wake-up signal sent to {row.Name}. It connects once it's on and Edgehop runs there (after sign-in, if it was shut down).");
         await Task.Delay(3000); // don't flood it with repeated clicks
         button.IsEnabled = true;
+    }
+
+    /// <summary>How switching at the edges works, with the delay and the condition from the settings.</summary>
+    internal static string EdgeHint(AppConfig config)
+    {
+        var how = config.EdgeSwitchCondition switch
+        {
+            EdgeSwitchCondition.PushWithCtrl => "Hold Ctrl and push",
+            EdgeSwitchCondition.PushWithAlt => "Hold Alt and push",
+            EdgeSwitchCondition.PushWithShift => "Hold Shift and push",
+            EdgeSwitchCondition.DoublePush => "Push twice",
+            _ => "Push",
+        };
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{how} the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; do the same across the edge to return. Corners and dragging never switch.");
+    }
+
+    private void EdgeCondition_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || EdgeConditionBox.SelectedIndex < 0)
+            return;
+
+        var condition = (EdgeSwitchCondition)EdgeConditionBox.SelectedIndex;
+        _configuration.Update(c => c.EdgeSwitchCondition = condition);
+        EdgeHintText.Text = EdgeHint(_configuration.Config);
+        _capture.Refresh(); // the hook thread reads the settings in
+    }
+
+    private void MediaKeys_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var here = MediaKeysHereCheck.IsChecked == true;
+        _configuration.Update(c => c.MediaKeysStayHere = here);
+        _capture.Refresh();
     }
 
     private void Guard_Changed(object sender, RoutedEventArgs e)

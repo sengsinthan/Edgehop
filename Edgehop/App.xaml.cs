@@ -92,6 +92,10 @@ public partial class App : Application
         _connections = new ConnectionManager(configuration, _certificate);
         _injector = new InputInjector();
         _discovery = new DeviceDiscovery(configuration);
+        // Client: follow the paired server when discovery hears it at a new address (Phase 14).
+        var discovery = _discovery;
+        _connections.DiscoveredServers = () => discovery.Servers;
+        discovery.ServersChanged += _connections.OnServersHeard;
         _capture = new InputCapture(_connections, configuration);
         _watch = new ForegroundWatch(configuration, _capture, Dispatcher);
         _clipboard = new ClipboardSync(configuration, _connections, Dispatcher);
