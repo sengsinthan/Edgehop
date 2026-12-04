@@ -422,6 +422,39 @@
                             <TextBlock Style="{StaticResource SettingTitle}" Text="Highlight the cursor when they arrive" />
                         </DockPanel>
 
+                        <!-- Server: lock keys follow control -->
+                        <StackPanel x:Name="LockKeySettingsPanel">
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <ToggleButton x:Name="SyncCapsLockCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Caps Lock follows the mouse and keyboard"
+                                              Checked="LockKeys_Changed" Unchecked="LockKeys_Changed" />
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SettingTitle}" Text="Caps Lock follows the mouse and keyboard" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                               Text="A computer's Caps Lock is set to match when control moves there, so the first word typed isn't in the wrong case." />
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <ToggleButton x:Name="SyncNumLockCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Num Lock follows the mouse and keyboard"
+                                              Checked="LockKeys_Changed" Unchecked="LockKeys_Changed" />
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SettingTitle}" Text="Num Lock follows the mouse and keyboard" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                               Text="Turn this off if a client is a laptop whose number keys are built into its letter keys." />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+
+                        <!-- Client: lock with the server -->
+                        <DockPanel x:Name="LockWithServerRow" Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="LockWithServerCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Lock this computer when the server locks"
+                                          Checked="LockWithServer_Changed" Unchecked="LockWithServer_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Lock this computer when the server locks" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="So walking away from the server doesn't leave this computer open. Unlocking the server never unlocks this one." />
+                            </StackPanel>
+                        </DockPanel>
+
                         <!-- Server: games and full-screen programs -->
                         <StackPanel x:Name="GuardSettingsPanel">
                             <DockPanel Style="{StaticResource SettingRow}">
@@ -452,12 +485,21 @@
                             <TextBlock Style="{StaticResource Heading}" Text="Clipboard" />
                         </DockPanel>
                         <DockPanel Style="{StaticResource SettingRow}">
-                            <ToggleButton x:Name="ShareClipboardCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Share copied text"
+                            <ToggleButton x:Name="ShareClipboardCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Share what you copy"
                                           Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
                             <StackPanel>
-                                <TextBlock Style="{StaticResource SettingTitle}" Text="Share copied text with the connected computers" />
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Share what you copy with the connected computers" />
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
-                                           Text="Both computers must turn this on. Off by default, because copied text is often a password. Text only, up to 1 MB." />
+                                           Text="Both computers must turn this on. Off by default, because copied text is often a password. Text up to 1 MB." />
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <ToggleButton x:Name="ShareClipboardImagesCheck" Style="{StaticResource SettingSwitch}" AutomationProperties.Name="Include images"
+                                          Checked="ShareClipboard_Changed" Unchecked="ShareClipboard_Changed" />
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource SettingTitle}" Text="Include images" />
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                           Text="Screenshots and copied pictures, up to 8 MB as PNG. They're sent in pieces, so the mouse never waits for them." />
                             </StackPanel>
                         </DockPanel>
                     </StackPanel>

@@ -26,8 +26,10 @@ public sealed unsafe class InputInjector
             switch (message)
             {
                 case EnterMessage enter:
+                    var taps = LockKeyTracker.TapsNeeded(LockKeyTracker.ReadCurrent(), enter.Locks, enter.Synced);
+                    TapLockKeys(taps); // before anything is typed here
                     MoveTo(enter.X, enter.Y);
-                    Log.Info("Remote control started.");
+                    Log.Info(taps == LockKeys.None ? "Remote control started." : $"Remote control started; toggled {taps} to match the server.");
                     break;
 
                 case MouseMoveMessage move:
@@ -85,6 +87,21 @@ public sealed unsafe class InputInjector
     {
         SendKeyboard(VK_MASK, 0, 0);
         SendKeyboard(VK_MASK, 0, KEYEVENTF_KEYUP);
+    }
+
+    /// <summary>Presses and releases each of <paramref name="keys"/> once, which toggles it. Not tracked as held.</summary>
+    internal static void TapLockKeys(LockKeys keys)
+    {
+        if ((keys & LockKeys.CapsLock) != 0)
+            TapKey(VK_CAPITAL, 0);
+        if ((keys & LockKeys.NumLock) != 0)
+            TapKey(VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY);
+    }
+
+    private static void TapKey(ushort vk, uint flags)
+    {
+        SendKeyboard(vk, 0, flags);
+        SendKeyboard(vk, 0, flags | KEYEVENTF_KEYUP);
     }
 
     private void ReleaseAllCore()

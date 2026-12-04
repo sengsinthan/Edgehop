@@ -57,6 +57,11 @@ public partial class MainWindow : Window
             $"Push the mouse for {config.SwitchDelayMs} ms against a screen edge where another computer sits in the arrangement to move there; push back across to return. Corners and dragging never switch.");
 
         ShareClipboardCheck.IsChecked = config.ShareClipboard;
+        ShareClipboardImagesCheck.IsChecked = config.ShareClipboardImages;
+        ShareClipboardImagesCheck.IsEnabled = config.ShareClipboard;
+        SyncCapsLockCheck.IsChecked = config.SyncCapsLock;
+        SyncNumLockCheck.IsChecked = config.SyncNumLock;
+        LockWithServerCheck.IsChecked = config.LockWithServer;
         ShowSwitchLabelCheck.IsChecked = config.ShowSwitchLabel;
         HighlightCursorCheck.IsChecked = config.HighlightCursor;
         PauseWhenConfinedCheck.IsChecked = config.PauseWhenCursorConfined;
@@ -301,6 +306,8 @@ public partial class MainWindow : Window
         GuardText.Visibility = _watch.Reason is not null && !_capture.IsPaused ? Visibility.Visible : Visibility.Collapsed;
         GuardText.Text = $"Switching at the screen edges is paused: {_watch.Reason}. The hotkeys still work.";
         GuardSettingsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
+        LockKeySettingsPanel.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
+        LockWithServerRow.Visibility = isServer ? Visibility.Collapsed : Visibility.Visible;
         PauseButton.Content = _capture.IsPaused ? "Resume switching" : "Pause switching";
 
         // Client.
@@ -575,8 +582,39 @@ public partial class MainWindow : Window
             return;
 
         var share = ShareClipboardCheck.IsChecked == true;
-        _configuration.Update(c => c.ShareClipboard = share);
-        Logging.Log.Info($"Clipboard sharing {(share ? "on" : "off")}.");
+        var images = ShareClipboardImagesCheck.IsChecked == true;
+        ShareClipboardImagesCheck.IsEnabled = share;
+        _configuration.Update(c =>
+        {
+            c.ShareClipboard = share;
+            c.ShareClipboardImages = images;
+        });
+        Logging.Log.Info($"Clipboard sharing {(share ? "on" : "off")}, images {(images ? "included" : "not included")}.");
+    }
+
+    private void LockKeys_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var caps = SyncCapsLockCheck.IsChecked == true;
+        var num = SyncNumLockCheck.IsChecked == true;
+        _configuration.Update(c =>
+        {
+            c.SyncCapsLock = caps;
+            c.SyncNumLock = num;
+        });
+        _capture.Refresh(); // the hook thread reads the settings in
+    }
+
+    private void LockWithServer_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing)
+            return;
+
+        var lockWithServer = LockWithServerCheck.IsChecked == true;
+        _configuration.Update(c => c.LockWithServer = lockWithServer);
+        Logging.Log.Info($"Lock with the server {(lockWithServer ? "on" : "off")}.");
     }
 
     private void SwitchLabel_Changed(object sender, RoutedEventArgs e)

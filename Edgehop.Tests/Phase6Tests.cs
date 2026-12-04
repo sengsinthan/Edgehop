@@ -80,7 +80,7 @@ public sealed class ClipboardFilterTests
         var filter = new ClipboardFilter();
         filter.OnReceived("t");
 
-        Assert.Equal(ClipboardDecision.Ignore, filter.OnLocalChange(null)); // e.g. an image was copied
+        Assert.Equal(ClipboardDecision.Ignore, filter.OnLocalChange((string?)null)); // e.g. an image was copied
         Assert.True(filter.OnReceived("t"));
     }
 
@@ -99,11 +99,11 @@ public sealed class ClipboardFilterTests
     public void TextOver1MB_IsReportedOnce_NotSent()
     {
         var filter = new ClipboardFilter();
-        var big = new string('x', Protocol.MaxClipboardBytes + 1);
+        var big = new string('x', Protocol.MaxClipboardTextBytes + 1);
 
         Assert.Equal(ClipboardDecision.TooLarge, filter.OnLocalChange(big));
         Assert.Equal(ClipboardDecision.Ignore, filter.OnLocalChange(big));
-        Assert.Equal(ClipboardDecision.Send, filter.OnLocalChange(new string('é', Protocol.MaxClipboardBytes / 2)));
+        Assert.Equal(ClipboardDecision.Send, filter.OnLocalChange(new string('é', Protocol.MaxClipboardTextBytes / 2)));
     }
 }
 

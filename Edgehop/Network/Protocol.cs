@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Edgehop.Config;
+using Edgehop.Input;
 using Edgehop.Screens;
 
 namespace Edgehop.Network;
@@ -15,6 +16,7 @@ public enum MessageType : byte
     ScreenInfo = 0x06,
     Enter = 0x10,
     Leave = 0x11,
+    SessionLock = 0x12,
     MouseMove = 0x20,
     MouseButton = 0x21,
     MouseWheel = 0x22,
@@ -64,11 +66,17 @@ public sealed record ScreenInfoMessage(IReadOnlyList<ScreenRect> Monitors) : Mes
     public override int GetHashCode() => Monitors.Count;
 }
 
-/// <summary>Server → client: control arrives; place the cursor at (X, Y) in client pixels.</summary>
-public sealed record EnterMessage(int X, int Y) : Message(MessageType.Enter);
+/// <summary>
+/// Server → client: control arrives; place the cursor at (X, Y) in client pixels. v4: the client sets
+/// each lock key in <paramref name="Synced"/> to its state in <paramref name="Locks"/> (others are left alone).
+/// </summary>
+public sealed record EnterMessage(int X, int Y, LockKeys Locks = LockKeys.None, LockKeys Synced = LockKeys.None) : Message(MessageType.Enter);
 
 /// <summary>Server → client: control leaves; release anything still held.</summary>
 public sealed record LeaveMessage() : Message(MessageType.Leave);
+
+/// <summary>Server → client (v4): the server's session locked. A client whose user opted in locks too.</summary>
+public sealed record SessionLockMessage() : Message(MessageType.SessionLock);
 
 /// <summary>Server → client: absolute cursor position in client pixels.</summary>
 public sealed record MouseMoveMessage(int X, int Y) : Message(MessageType.MouseMove);
@@ -84,11 +92,29 @@ public sealed record MouseWheelMessage(short Delta, bool Horizontal) : Message(M
 /// </summary>
 public sealed record KeyMessage(ushort VirtualKey, ushort ScanCode, bool Up, bool Extended) : Message(MessageType.Key);
 
+public enum ClipboardFormat : byte
+{
+    /// <summary>UTF-8 text, up to <see cref="Protocol.MaxClipboardTextBytes"/>.</summary>
+    Text = 1,
+
+    /// <summary>A PNG image, up to <see cref="Protocol.MaxClipboardImageBytes"/>.</summary>
+    Png = 2,
+}
+
 /// <summary>
-/// Either direction (v3): clipboard text, 1 byte to 1 MB of UTF-8. Sent only by a computer that has
-/// clipboard sharing on, and applied only by one that has it on too.
+/// Either direction (v4): one piece of a clipboard transfer. <paramref name="Data"/> goes at
+/// <paramref name="Offset"/> in a <paramref name="TotalLength"/>-byte item; pieces of one transfer come in
+/// order. Sent only by a computer that has clipboard sharing on, and applied only by one that has it on too.
 /// </summary>
-public sealed record ClipboardMessage(string Text) : Message(MessageType.Clipboard);
+public sealed record ClipboardMessage(ClipboardFormat Format, uint TransferId, int TotalLength, int Offset, ReadOnlyMemory<byte> Data)
+    : Message(MessageType.Clipboard)
+{
+    public bool Equals(ClipboardMessage? other) =>
+        other is not null && Format == other.Format && TransferId == other.TransferId && TotalLength == other.TotalLength
+        && Offset == other.Offset && Data.Span.SequenceEqual(other.Data.Span);
+
+    public override int GetHashCode() => HashCode.Combine(Format, TransferId, Offset, Data.Length);
+}
 
 /// <summary>Malformed or unexpected data from the peer. The connection is always closed.</summary>
 public sealed class ProtocolException(string message) : Exception(message);
@@ -99,26 +125,37 @@ public sealed class ProtocolException(string message) : Exception(message);
 /// </summary>
 public static class Protocol
 {
-    public const ushort Version = 3; // v2: RejectReason.Disconnected; v3: Clipboard
+    public const ushort Version = 4; // v2: RejectReason.Disconnected; v3: Clipboard; v4: SessionLock, lock keys in Enter, chunked clipboard with images
     public const int HeaderSize = 4;
-    public const int MaxFrameLength = 64 * 1024;
+    public const int MaxFrameLength = 64 * 1024; // every frame, clipboard pieces included
     public const int MaxNameBytes = 64;
 
-    /// <summary>Clipboard text limit (UTF-8 bytes). Only Clipboard frames may exceed <see cref="MaxFrameLength"/>.</summary>
-    public const int MaxClipboardBytes = 1024 * 1024;
-    public const int MaxClipboardFrameLength = 1 + MaxClipboardBytes;
+    /// <summary>Clipboard limits per item: text in UTF-8 bytes, images as PNG bytes.</summary>
+    public const int MaxClipboardTextBytes = 1024 * 1024;
+    public const int MaxClipboardImageBytes = 8 * 1024 * 1024;
+
+    /// <summary>Data in one Clipboard frame. A large item goes in pieces, so input never waits behind more than one.</summary>
+    public const int MaxClipboardChunk = 60 * 1024;
 
     /// <summary>Length prefix plus type: what a reader needs to validate a frame before reading the rest.</summary>
     public const int FrameHeaderSize = HeaderSize + 1;
 
-    /// <summary>Largest frame any current message produces (Hello with a max-length name).</summary>
     public const int MaxMonitors = 16;
 
-    /// <summary>Largest frame any current message produces (ScreenInfo with the maximum monitors).</summary>
+    /// <summary>Largest frame any input or control message produces (ScreenInfo with the maximum monitors). Clipboard pieces are bigger.</summary>
     public const int MaxMessageSize = HeaderSize + 1 + 1 + MaxMonitors * MonitorSize;
+
+    // format u8 + transfer ID u32 + total length u32 + offset u32
+    private const int ClipboardFixedSize = 1 + 4 + 4 + 4;
+
+    /// <summary>Largest Clipboard frame (a full piece).</summary>
+    public const int MaxClipboardFrameSize = HeaderSize + 1 + ClipboardFixedSize + MaxClipboardChunk;
 
     // version u16 + deviceId 16 + role u8 + peerPinned u8 + nameLen u8
     private const int HelloFixedSize = 2 + 16 + 1 + 1 + 1;
+
+    // Enter's lock byte: bits 0–1 the state, bits 4–5 which keys to set.
+    private const int LockSyncShift = 4;
 
     // x, y, width, height as i32
     private const int MonitorSize = 16;
@@ -141,8 +178,9 @@ public static class Protocol
             PingMessage ping => WriteInt64(payload, ping.Timestamp),
             PongMessage pong => WriteInt64(payload, pong.Timestamp),
             ScreenInfoMessage screens => WriteScreenInfo(screens, payload),
-            EnterMessage enter => WritePoint(payload, enter.X, enter.Y),
+            EnterMessage enter => WriteEnter(payload, enter),
             LeaveMessage => 0,
+            SessionLockMessage => 0,
             MouseMoveMessage move => WritePoint(payload, move.X, move.Y),
             MouseButtonMessage button => WriteButton(payload, button),
             MouseWheelMessage wheel => WriteWheel(payload, wheel),
@@ -157,21 +195,19 @@ public static class Protocol
     }
 
     /// <summary>
-    /// Validates a frame header (<see cref="FrameHeaderSize"/> bytes: length prefix and type) and
-    /// returns the body length (type + payload). Only a Clipboard frame may be larger than
-    /// <see cref="MaxFrameLength"/>, so nothing else makes the reader allocate a big buffer.
+    /// Validates a frame's length prefix and returns the body length (type + payload), at most
+    /// <see cref="MaxFrameLength"/> for every type.
     /// </summary>
     public static int ReadLength(ReadOnlySpan<byte> header)
     {
         var length = BinaryPrimitives.ReadUInt32LittleEndian(header);
-        var max = header[HeaderSize] == (byte)MessageType.Clipboard ? MaxClipboardFrameLength : MaxFrameLength;
-        if (length == 0 || length > max)
+        if (length == 0 || length > MaxFrameLength)
             throw new ProtocolException($"Invalid frame length {length}.");
         return (int)length;
     }
 
-    /// <summary>Size of the complete frame <see cref="Write"/> produces for <paramref name="message"/> (Clipboard is the only large one).</summary>
-    public static int GetFrameSize(ClipboardMessage message) => HeaderSize + 1 + Encoding.UTF8.GetByteCount(message.Text);
+    /// <summary>The size limit of a clipboard item in <paramref name="format"/>.</summary>
+    public static int MaxClipboardBytes(ClipboardFormat format) => format == ClipboardFormat.Png ? MaxClipboardImageBytes : MaxClipboardTextBytes;
 
     /// <summary>Decodes a frame body (type + payload). Throws <see cref="ProtocolException"/> on anything invalid.</summary>
     public static Message Read(ReadOnlySpan<byte> body)
@@ -188,8 +224,9 @@ public static class Protocol
             MessageType.Ping => new PingMessage(BinaryPrimitives.ReadInt64LittleEndian(Exact(payload, 8, "Ping"))),
             MessageType.Pong => new PongMessage(BinaryPrimitives.ReadInt64LittleEndian(Exact(payload, 8, "Pong"))),
             MessageType.ScreenInfo => ReadScreenInfo(payload),
-            MessageType.Enter => ReadPoint(Exact(payload, 8, "Enter"), (x, y) => new EnterMessage(x, y)),
+            MessageType.Enter => ReadEnter(Exact(payload, 9, "Enter")),
             MessageType.Leave => payload.IsEmpty ? new LeaveMessage() : throw new ProtocolException("Leave must have no payload."),
+            MessageType.SessionLock => payload.IsEmpty ? new SessionLockMessage() : throw new ProtocolException("SessionLock must have no payload."),
             MessageType.MouseMove => ReadPoint(Exact(payload, 8, "MouseMove"), (x, y) => new MouseMoveMessage(x, y)),
             MessageType.MouseButton => new MouseButtonMessage(
                 ReadEnum<MouseButton>(Exact(payload, 2, "MouseButton")[0], "mouse button"),
@@ -318,6 +355,24 @@ public static class Protocol
     private static Message ReadPoint(ReadOnlySpan<byte> payload, Func<int, int, Message> create) =>
         create(BinaryPrimitives.ReadInt32LittleEndian(payload), BinaryPrimitives.ReadInt32LittleEndian(payload[4..]));
 
+    private static int WriteEnter(Span<byte> payload, EnterMessage enter)
+    {
+        WritePoint(payload, enter.X, enter.Y);
+        payload[8] = (byte)((byte)(enter.Locks & enter.Synced & LockKeys.All) | ((byte)(enter.Synced & LockKeys.All) << LockSyncShift));
+        return 9;
+    }
+
+    private static EnterMessage ReadEnter(ReadOnlySpan<byte> payload)
+    {
+        var flags = payload[8];
+        var locks = (LockKeys)(flags & 0x0F);
+        var synced = (LockKeys)(flags >> LockSyncShift);
+        if ((locks & ~LockKeys.All) != 0 || (synced & ~LockKeys.All) != 0 || (locks & ~synced) != 0)
+            throw new ProtocolException($"Invalid lock keys 0x{flags:X2} in Enter.");
+
+        return new EnterMessage(BinaryPrimitives.ReadInt32LittleEndian(payload), BinaryPrimitives.ReadInt32LittleEndian(payload[4..]), locks, synced);
+    }
+
     private static int WriteButton(Span<byte> payload, MouseButtonMessage message)
     {
         payload[0] = (byte)message.Button;
@@ -362,25 +417,44 @@ public static class Protocol
 
     private static int WriteClipboard(ClipboardMessage message, Span<byte> payload)
     {
-        var length = Encoding.UTF8.GetByteCount(message.Text);
-        if (length is 0 or > MaxClipboardBytes)
-            throw new ArgumentException($"Clipboard text must be 1 to {MaxClipboardBytes} UTF-8 bytes.", nameof(message));
-        return Encoding.UTF8.GetBytes(message.Text, payload);
+        if (ClipboardError(message.Format, message.TotalLength, message.Offset, message.Data.Length) is { } error)
+            throw new ArgumentException(error, nameof(message));
+
+        payload[0] = (byte)message.Format;
+        BinaryPrimitives.WriteUInt32LittleEndian(payload[1..], message.TransferId);
+        BinaryPrimitives.WriteInt32LittleEndian(payload[5..], message.TotalLength);
+        BinaryPrimitives.WriteInt32LittleEndian(payload[9..], message.Offset);
+        message.Data.Span.CopyTo(payload[ClipboardFixedSize..]);
+        return ClipboardFixedSize + message.Data.Length;
     }
 
     private static ClipboardMessage ReadClipboard(ReadOnlySpan<byte> payload)
     {
-        if (payload.Length is 0 or > MaxClipboardBytes)
-            throw new ProtocolException($"Clipboard text must be 1 to {MaxClipboardBytes} bytes, got {payload.Length}.");
+        if (payload.Length < ClipboardFixedSize)
+            throw new ProtocolException("Clipboard is too short.");
 
-        try
-        {
-            return new ClipboardMessage(StrictUtf8.GetString(payload));
-        }
-        catch (DecoderFallbackException)
-        {
-            throw new ProtocolException("Clipboard text is not valid UTF-8.");
-        }
+        var format = ReadEnum<ClipboardFormat>(payload[0], "clipboard format");
+        var transferId = BinaryPrimitives.ReadUInt32LittleEndian(payload[1..]);
+        var total = BinaryPrimitives.ReadInt32LittleEndian(payload[5..]);
+        var offset = BinaryPrimitives.ReadInt32LittleEndian(payload[9..]);
+        var data = payload[ClipboardFixedSize..];
+        if (ClipboardError(format, total, offset, data.Length) is { } error)
+            throw new ProtocolException(error);
+
+        return new ClipboardMessage(format, transferId, total, offset, data.ToArray());
+    }
+
+    /// <summary>Why a clipboard piece is invalid, or null: a size within the format's limit, and data that fits in it.</summary>
+    private static string? ClipboardError(ClipboardFormat format, int total, int offset, int length)
+    {
+        var max = MaxClipboardBytes(format);
+        if (total < 1 || total > max)
+            return $"Clipboard {format} must be 1 to {max} bytes, got {total}.";
+        if (length < 1 || length > MaxClipboardChunk)
+            return $"Clipboard piece must be 1 to {MaxClipboardChunk} bytes, got {length}.";
+        if (offset < 0 || offset > total - length)
+            return $"Clipboard piece at {offset} (+{length}) is outside {total} bytes.";
+        return null;
     }
 
     private static bool ReadFlag(byte value, string name) => value switch

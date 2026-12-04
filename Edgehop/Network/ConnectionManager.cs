@@ -72,8 +72,11 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// <summary>Server: a client is Ready (and placed in the layout if it wasn't). Carries its device ID.</summary>
     public event Action<Guid>? PeerReady;
 
-    /// <summary>Clipboard text from a connected peer (raised on its read thread). Carries the sender's device ID.</summary>
-    public event Action<Guid, string>? ClipboardReceived;
+    /// <summary>A whole clipboard item from a connected peer (raised on its read thread). Carries the sender's device ID.</summary>
+    public event Action<Guid, ClipboardContent>? ClipboardReceived;
+
+    /// <summary>Client: the server's session locked (raised on the connection's read thread).</summary>
+    public event Action? SessionLockReceived;
 
     /// <summary>Server: a connected client reported its monitors (again, after a display change). Carries its device ID.</summary>
     public event Action<Guid>? ScreensReceived;
@@ -170,19 +173,25 @@ public sealed class ConnectionManager : IAsyncDisposable
         wake.Cancel();
     }
 
+    /// <summary>Sends clipboard text (1 byte to 1 MB of UTF-8); see <see cref="SendClipboard(ClipboardContent, Guid)"/>.</summary>
+    public void SendClipboard(string text, Guid except = default) => SendClipboard(ClipboardContent.FromText(text), except);
+
     /// <summary>
-    /// Sends clipboard text. Server: to every connected client except <paramref name="except"/>
-    /// (the one it came from). Client: to the server. Text must be 1 byte to 1 MB of UTF-8.
+    /// Sends a clipboard item, in pieces between input messages. Server: to every connected client
+    /// except <paramref name="except"/> (the one it came from). Client: to the server. It must be within
+    /// the format's limit (<see cref="Protocol.MaxClipboardBytes"/>).
     /// </summary>
-    public void SendClipboard(string text, Guid except = default)
+    public void SendClipboard(ClipboardContent content, Guid except = default)
     {
-        var message = new ClipboardMessage(text);
+        if (content.Data.Length is 0 || content.Data.Length > Protocol.MaxClipboardBytes(content.Format))
+            throw new ArgumentException($"A clipboard {content.Format} must be 1 to {Protocol.MaxClipboardBytes(content.Format)} bytes.", nameof(content));
+
         if (_configuration.Config.Role == DeviceRole.Server)
         {
             foreach (var peer in Volatile.Read(ref _ready))
             {
                 if (peer.PeerDeviceId != except)
-                    peer.TrySend(message);
+                    peer.TrySendClipboard(content);
             }
         }
         else
@@ -190,8 +199,18 @@ public sealed class ConnectionManager : IAsyncDisposable
             PeerConnection? active;
             lock (_sync)
                 active = _active;
-            active?.TrySend(message);
+            active?.TrySendClipboard(content);
         }
+    }
+
+    /// <summary>Server: tells every connected client that this session locked (a client that opted in locks too).</summary>
+    public void SendSessionLock()
+    {
+        if (_configuration.Config.Role != DeviceRole.Server)
+            return;
+
+        foreach (var peer in Volatile.Read(ref _ready))
+            peer.TrySend(new SessionLockMessage());
     }
 
     /// <summary>Server: accept a new, unpaired device for the next 2 minutes.</summary>
@@ -487,7 +506,9 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     internal void OnInputReceived(Message message) => InputReceived?.Invoke(message);
 
-    internal void OnClipboardReceived(PeerConnection peer, string text) => ClipboardReceived?.Invoke(peer.PeerDeviceId, text);
+    internal void OnClipboardReceived(PeerConnection peer, ClipboardContent content) => ClipboardReceived?.Invoke(peer.PeerDeviceId, content);
+
+    internal void OnSessionLockReceived() => SessionLockReceived?.Invoke();
 
     private void StartLoop(Func<CancellationToken, Task> loop)
     {

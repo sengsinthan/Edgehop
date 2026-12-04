@@ -41,6 +41,18 @@ public sealed class AppConfig
     /// </summary>
     public bool ShareClipboard { get; set; }
 
+    /// <summary>With <see cref="ShareClipboard"/> on: copied images (as PNG, up to 8 MB) are shared too.</summary>
+    public bool ShareClipboardImages { get; set; } = true;
+
+    /// <summary>Client: lock this computer when the server locks. Off by default: the client's user decides.</summary>
+    public bool LockWithServer { get; set; }
+
+    /// <summary>Server: a client's Caps Lock is set to match when control moves to it, and this computer catches up when it comes back.</summary>
+    public bool SyncCapsLock { get; set; } = true;
+
+    /// <summary>Server: the same for Num Lock. Off for a laptop whose number keys are built into its letter keys.</summary>
+    public bool SyncNumLock { get; set; } = true;
+
     /// <summary>Ask GitHub once a day whether a newer version is out (the only internet traffic).</summary>
     public bool CheckForUpdates { get; set; } = true;
 

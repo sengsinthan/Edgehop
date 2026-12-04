@@ -63,6 +63,8 @@ internal static unsafe partial class NativeMethods
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
     public const int VK_PAUSE = 0x13;
+    public const int VK_CAPITAL = 0x14;
+    public const int VK_NUMLOCK = 0x90;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LEFT = 0x25;
     public const int VK_RIGHT = 0x27;
@@ -256,6 +258,16 @@ internal static unsafe partial class NativeMethods
     public static partial bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
 
     public static bool IsKeyDown(int vKey) => (GetAsyncKeyState(vKey) & 0x8000) != 0;
+
+    [LibraryImport("user32.dll")]
+    public static partial short GetKeyState(int vKey);
+
+    /// <summary>Whether a toggle key (Caps Lock, Num Lock) is on: the low bit of <c>GetKeyState</c>.</summary>
+    public static bool IsKeyToggled(int vKey) => (GetKeyState(vKey) & 1) != 0;
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool LockWorkStation();
 
     // ---- Overlay windows (UI/SwitchOverlay): click-through, never activated, placed in physical pixels ----
 
